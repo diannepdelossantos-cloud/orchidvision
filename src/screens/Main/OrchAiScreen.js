@@ -103,6 +103,8 @@ export default function OrchAiScreen() {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  // This account's daily allowance, as reported by the server with each reply.
+  const [usage, setUsage] = useState({ remaining: null, limit: null });
   const listRef = useRef(null);
   // The in-flight request, so Stop and Delete can cancel it.
   const abortRef = useRef(null);
@@ -122,11 +124,13 @@ export default function OrchAiScreen() {
     abortRef.current = controller;
 
     try {
-      const reply = await sendOrchAiMessage(history, { signal: controller.signal });
+      const { reply, remaining, limit } = await sendOrchAiMessage(history, { signal: controller.signal });
       if (controller.signal.aborted) return;
+      if (remaining !== null) setUsage({ remaining, limit });
       setMessages((prev) => [...prev, { id: `m-${Date.now()}`, role: 'model', text: reply }]);
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (error.remaining != null) setUsage({ remaining: error.remaining, limit: error.limit });
       setMessages((prev) => [
         ...prev,
         { id: `e-${Date.now()}`, role: 'model', text: error.message, isError: true },
@@ -274,6 +278,18 @@ export default function OrchAiScreen() {
               </TouchableOpacity>
             )}
           </View>
+          {usage.remaining !== null && (
+            <Text
+              style={[
+                styles.usage,
+                { color: usage.remaining === 0 ? colors.warning : colors.textSecondary },
+              ]}
+            >
+              {usage.remaining === 0
+                ? 'Daily message limit reached. It resets at midnight.'
+                : `${usage.remaining} of ${usage.limit} messages left today`}
+            </Text>
+          )}
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -349,6 +365,7 @@ const styles = StyleSheet.create({
   chipText: { ...TYPOGRAPHY.caption, fontWeight: '600' },
 
   inputWrap: { paddingHorizontal: SPACING.md, paddingBottom: SPACING.sm },
+  usage: { ...TYPOGRAPHY.caption, fontSize: 12, textAlign: 'center', marginTop: SPACING.xs },
   inputBar: {
     flexDirection: 'row',
     alignItems: 'center',

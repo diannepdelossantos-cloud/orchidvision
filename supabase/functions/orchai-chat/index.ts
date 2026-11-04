@@ -9,33 +9,57 @@
 // The scope restriction (Waling-waling / orchid care only) lives in the
 // system instruction below so it can't be bypassed or edited from the client.
 //
+// Each signed-in account gets its own daily message allowance, counted in
+// the orchai_usage table (supabase/migrations/*_orchai_usage.sql). Gemini's
+// free quota itself is per Google project and shared by every user, so to
+// stretch it the function falls back to a second model (separate quota)
+// when the main one is rate limited, and reuses answers to identical first
+// questions from orchai_cache.
+//
 // Required secrets (Supabase Dashboard > Edge Functions > Secrets):
-//   GEMINI_API_KEY      - from https://aistudio.google.com/apikey
-//   FIREBASE_PROJECT_ID - optional, defaults to orchidvision-3e1c4
-//   GEMINI_MODEL        - optional, defaults to gemini-flash-latest
+//   GEMINI_API_KEY        - from https://aistudio.google.com/apikey
+//   FIREBASE_PROJECT_ID   - optional, defaults to orchidvision-3e1c4
+//   GEMINI_MODEL          - optional, defaults to gemini-flash-latest
+//   GEMINI_FALLBACK_MODEL - optional, defaults to gemini-flash-lite-latest
+//   ORCHAI_DAILY_LIMIT    - optional, messages per account per day, defaults to 30
+// SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided by Supabase.
 
 import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5.9.6';
+import { createClient } from 'npm:@supabase/supabase-js@2.111.0';
 
 const FIREBASE_PROJECT_ID = Deno.env.get('FIREBASE_PROJECT_ID') ?? 'orchidvision-3e1c4';
 const GEMINI_MODEL = Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-latest';
+const GEMINI_FALLBACK_MODEL = Deno.env.get('GEMINI_FALLBACK_MODEL') ?? 'gemini-flash-lite-latest';
 const GEMINI_API_KEY = Deno.env.get('GEMINI_API_KEY');
+const DAILY_LIMIT = Math.max(1, Number(Deno.env.get('ORCHAI_DAILY_LIMIT')) || 30);
 
 const MAX_HISTORY = 20;
 const MAX_MESSAGE_CHARS = 1000;
 const KNOWLEDGE_BASE_TTL_MS = 5 * 60 * 1000;
+const ANSWER_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+// null when the service key isn't available: usage limits and the answer
+// cache are then skipped rather than crashing the whole function.
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL');
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+const supabaseAdmin =
+  SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } })
+    : null;
+if (!supabaseAdmin) console.error('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY missing: OrchAi usage limits are off.');
 
 // Short care answers don't need deep reasoning, and thinking is the main
 // source of latency. Gemini model generations name this setting
 // differently, so try the fastest option first and fall back whenever the
-// model rejects it. The index is remembered for as long as this function
-// instance stays warm, so the fallback only costs one extra request.
+// model rejects it. The index is remembered per model for as long as this
+// function instance stays warm, so the fallback only costs one extra request.
 const THINKING_CONFIGS = [
   { thinkingLevel: 'minimal' },
   { thinkingLevel: 'low' },
   { thinkingBudget: 0 },
   null,
 ];
-let thinkingConfigIndex = 0;
+const thinkingConfigIndex: Record<string, number> = {};
 
 const FIREBASE_JWKS = createRemoteJWKSet(
   new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
@@ -187,6 +211,117 @@ async function verifyFirebaseToken(token: string) {
   return payload;
 }
 
+// --- Per-account daily allowance -------------------------------------------
+// Each returns null when usage tracking is unavailable (e.g. the SQL setup
+// hasn't been run yet), so OrchAi keeps answering instead of breaking.
+
+// Uses one message. Returns how many are left after it, or -1 if the
+// account has already reached today's limit.
+async function tryUseMessage(userId: string): Promise<number | null> {
+  if (!supabaseAdmin) return null;
+  const { data, error } = await supabaseAdmin.rpc('orchai_try_use', { p_user_id: userId, p_limit: DAILY_LIMIT });
+  if (error) {
+    console.error('Usage tracking failed', error.message);
+    return null;
+  }
+  return data as number;
+}
+
+async function refundMessage(userId: string) {
+  if (!supabaseAdmin) return;
+  const { error } = await supabaseAdmin.rpc('orchai_refund', { p_user_id: userId });
+  if (error) console.error('Usage refund failed', error.message);
+}
+
+async function remainingMessages(userId: string): Promise<number | null> {
+  if (!supabaseAdmin) return null;
+  const { data, error } = await supabaseAdmin.rpc('orchai_remaining', { p_user_id: userId, p_limit: DAILY_LIMIT });
+  if (error) {
+    console.error('Usage lookup failed', error.message);
+    return null;
+  }
+  return data as number;
+}
+
+// --- Shared answer cache -----------------------------------------------------
+// Only first questions are cached (no earlier chat to depend on), keyed by
+// their normalized text — the ready-made questions are the common hit.
+
+const normalizeQuestion = (text: string) => text.trim().toLowerCase().replace(/\s+/g, ' ');
+
+async function getCachedAnswer(question: string): Promise<string | null> {
+  if (!supabaseAdmin) return null;
+  const { data, error } = await supabaseAdmin
+    .from('orchai_cache')
+    .select('reply, created_at')
+    .eq('question', question)
+    .maybeSingle();
+  if (error || !data) return null;
+  if (Date.now() - new Date(data.created_at).getTime() > ANSWER_CACHE_TTL_MS) return null;
+  return data.reply;
+}
+
+async function cacheAnswer(question: string, reply: string) {
+  if (!supabaseAdmin) return;
+  const { error } = await supabaseAdmin
+    .from('orchai_cache')
+    .upsert({ question, reply, created_at: new Date().toISOString() });
+  if (error) console.error('Answer cache write failed', error.message);
+}
+
+// --- Gemini ------------------------------------------------------------------
+
+type GeminiContent = { role: string; parts: Array<{ text: string }> };
+type GeminiResult = { reply: string } | { rateLimited: true } | { failed: true };
+
+async function generateReply(model: string, systemText: string, contents: GeminiContent[]): Promise<GeminiResult> {
+  const call = (thinkingConfig: Record<string, unknown> | null) =>
+    fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY ?? '' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemText }] },
+        contents,
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: 2048,
+          ...(thinkingConfig && { thinkingConfig }),
+        },
+      }),
+    });
+
+  let index = thinkingConfigIndex[model] ?? 0;
+  let res = await call(THINKING_CONFIGS[index]);
+  while (res.status === 400 && index < THINKING_CONFIGS.length - 1) {
+    const errorText = await res.text();
+    if (!/thinking/i.test(errorText)) {
+      console.error('Gemini error', model, res.status, errorText);
+      return { failed: true };
+    }
+    index += 1;
+    thinkingConfigIndex[model] = index;
+    console.warn('Thinking config rejected for', model, '- falling back to', THINKING_CONFIGS[index]);
+    res = await call(THINKING_CONFIGS[index]);
+  }
+
+  if (res.status === 429) {
+    console.warn('Gemini rate limited', model, await res.text());
+    return { rateLimited: true };
+  }
+  if (!res.ok) {
+    console.error('Gemini error', model, res.status, await res.text());
+    return { failed: true };
+  }
+
+  const data = await res.json();
+  const reply = (data?.candidates?.[0]?.content?.parts ?? [])
+    .filter((p: { text?: string; thought?: boolean }) => p.text && !p.thought)
+    .map((p: { text: string }) => p.text)
+    .join('')
+    .trim();
+  return { reply };
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS_HEADERS });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
@@ -201,8 +336,11 @@ Deno.serve(async (req) => {
   // Start loading the knowledge base while the token is verified. Firestore
   // checks the same token itself, so nothing is read for an invalid one.
   const knowledgeBasePromise = loadKnowledgeBase(firebaseToken);
+  let userId: string;
   try {
-    await verifyFirebaseToken(firebaseToken);
+    const payload = await verifyFirebaseToken(firebaseToken);
+    if (!payload.sub) throw new Error('Token has no subject');
+    userId = payload.sub;
   } catch {
     return json({ error: 'Your session has expired. Please sign in again.' }, 401);
   }
@@ -230,57 +368,61 @@ Deno.serve(async (req) => {
   const firstUser = contents.findIndex((c) => c.role === 'user');
   if (firstUser === -1) return json({ error: 'No message provided.' }, 400);
 
+  const conversation = contents.slice(firstUser);
+
+  // A repeated first question is answered from the cache: no Gemini call,
+  // and it doesn't count against the account's allowance.
+  const cacheKey = conversation.length === 1 ? normalizeQuestion(conversation[0].parts[0].text) : null;
+  if (cacheKey) {
+    const cached = await getCachedAnswer(cacheKey);
+    if (cached) {
+      return json({ reply: cached, remaining: await remainingMessages(userId), limit: DAILY_LIMIT });
+    }
+  }
+
+  const remaining = await tryUseMessage(userId);
+  if (remaining === -1) {
+    return json(
+      {
+        error: `You've used all ${DAILY_LIMIT} OrchAi messages for today. They reset at midnight.`,
+        remaining: 0,
+        limit: DAILY_LIMIT,
+      },
+      429,
+    );
+  }
+
   const knowledgeBase = await knowledgeBasePromise;
   const systemText = knowledgeBase
     ? `${SYSTEM_INSTRUCTION}\n\nDisease Knowledge Base (official OrchidVision reference):\n${knowledgeBase}`
     : SYSTEM_INSTRUCTION;
 
-  const callGemini = (thinkingConfig: Record<string, unknown> | null) =>
-    fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemText }] },
-        contents: contents.slice(firstUser),
-        generationConfig: {
-          temperature: 0.4,
-          maxOutputTokens: 2048,
-          ...(thinkingConfig && { thinkingConfig }),
-        },
-      }),
-    });
+  // Each model has its own free quota, so a rate-limited or failing main
+  // model falls back to the second one before giving up.
+  const primary = await generateReply(GEMINI_MODEL, systemText, conversation);
+  const result =
+    'reply' in primary || !GEMINI_FALLBACK_MODEL || GEMINI_FALLBACK_MODEL === GEMINI_MODEL
+      ? primary
+      : await generateReply(GEMINI_FALLBACK_MODEL, systemText, conversation);
 
-  let geminiRes = await callGemini(THINKING_CONFIGS[thinkingConfigIndex]);
-  while (geminiRes.status === 400 && thinkingConfigIndex < THINKING_CONFIGS.length - 1) {
-    const errorText = await geminiRes.text();
-    if (!/thinking/i.test(errorText)) {
-      console.error('Gemini error', geminiRes.status, errorText);
-      return json({ error: 'OrchAi could not answer right now. Please try again.' }, 502);
-    }
-    thinkingConfigIndex += 1;
-    console.warn('Thinking config rejected, falling back to', THINKING_CONFIGS[thinkingConfigIndex]);
-    geminiRes = await callGemini(THINKING_CONFIGS[thinkingConfigIndex]);
+  if (!('reply' in result)) {
+    // Nothing was answered, so give the message back.
+    if (remaining !== null) await refundMessage(userId);
+    const left = remaining === null ? null : remaining + 1;
+    const rateLimited = 'rateLimited' in primary || 'rateLimited' in result;
+    return rateLimited
+      ? json({ error: 'OrchAi is busy right now (free usage limit reached). Please try again in a minute.', remaining: left, limit: DAILY_LIMIT }, 429)
+      : json({ error: 'OrchAi could not answer right now. Please try again.', remaining: left, limit: DAILY_LIMIT }, 502);
   }
 
-  if (geminiRes.status === 429) {
-    return json({ error: 'OrchAi is busy right now (free usage limit reached). Please try again in a minute.' }, 429);
-  }
-  if (!geminiRes.ok) {
-    console.error('Gemini error', geminiRes.status, await geminiRes.text());
-    return json({ error: 'OrchAi could not answer right now. Please try again.' }, 502);
-  }
-
-  const data = await geminiRes.json();
-  const reply = (data?.candidates?.[0]?.content?.parts ?? [])
-    .filter((p: { text?: string; thought?: boolean }) => p.text && !p.thought)
-    .map((p: { text: string }) => p.text)
-    .join('')
-    .trim();
-
-  if (!reply) {
+  if (!result.reply) {
     return json({
       reply: "I'm not able to answer that. I can only help with Waling-waling orchids — their care, diseases, and health.",
+      remaining,
+      limit: DAILY_LIMIT,
     });
   }
-  return json({ reply });
+
+  if (cacheKey) await cacheAnswer(cacheKey, result.reply);
+  return json({ reply: result.reply, remaining, limit: DAILY_LIMIT });
 });

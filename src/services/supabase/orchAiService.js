@@ -6,6 +6,10 @@ import { supabase } from './supabaseClient';
 // Waling-waling-only system prompt. The Firebase ID token is passed so the
 // function only serves signed-in OrchidVision users.
 // Pass an AbortSignal to let the user stop a reply mid-generation.
+//
+// Resolves to { reply, remaining, limit }: remaining is how many messages
+// this account has left today (null if the server isn't tracking usage).
+// Errors carry the same remaining/limit fields when the server sent them.
 export async function sendOrchAiMessage(messages, { signal } = {}) {
   const firebaseUser = auth.currentUser;
   if (!firebaseUser) throw new Error('Please sign in to use OrchAi.');
@@ -19,15 +23,17 @@ export async function sendOrchAiMessage(messages, { signal } = {}) {
 
   if (error) {
     // FunctionsHttpError carries the function's JSON error message in context.
-    let message = 'OrchAi could not answer right now. Please try again.';
+    let body = null;
     try {
-      const body = await error.context?.json?.();
-      if (body?.error) message = body.error;
+      body = await error.context?.json?.();
     } catch {
       // Keep the generic message (network failure, non-JSON body, etc.).
     }
-    throw new Error(message);
+    const failure = new Error(body?.error || 'OrchAi could not answer right now. Please try again.');
+    failure.remaining = body?.remaining ?? null;
+    failure.limit = body?.limit ?? null;
+    throw failure;
   }
 
-  return data.reply;
+  return { reply: data.reply, remaining: data.remaining ?? null, limit: data.limit ?? null };
 }
