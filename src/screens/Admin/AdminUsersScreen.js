@@ -92,6 +92,36 @@ export default function AdminUsersScreen() {
     );
   };
 
+  // Activate / deactivate. A deactivated account is signed out immediately
+  // and blocked from signing in (AuthContext + Firestore rules enforce it).
+  const handleToggleDisabled = (item) => {
+    if (item.id === currentUser?.uid) {
+      showAlert('Not allowed', "You can't deactivate your own account.");
+      return;
+    }
+    const nextDisabled = !item.disabled;
+    showAlert(
+      nextDisabled ? 'Deactivate this account?' : 'Reactivate this account?',
+      nextDisabled
+        ? `${item.fullName || item.email} will be signed out and blocked from signing in.`
+        : `${item.fullName || item.email} will be able to sign in again.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: nextDisabled ? 'Deactivate' : 'Reactivate',
+          style: nextDisabled ? 'destructive' : 'default',
+          onPress: async () => {
+            try {
+              await adminService.setUserDisabled(item.id, nextDisabled);
+            } catch (error) {
+              showAlert('Could not update account', error.message || 'Please try again.');
+            }
+          },
+        },
+      ],
+    );
+  };
+
   const resetAddForm = () => {
     setNewName('');
     setNewEmail('');
@@ -137,8 +167,23 @@ export default function AdminUsersScreen() {
         ? `Joined ${joinedLabel}`
         : 'No activity yet';
 
+    // "Deactivated" (admin action, actually blocks the account) takes
+    // priority over Active/Inactive (recent scan activity only).
+    const statusBadge = item.disabled
+      ? { label: 'Deactivated', tone: 'error' }
+      : active
+        ? { label: 'Active', tone: 'active' }
+        : { label: 'Inactive', tone: 'inactive' };
+    const isSelf = item.id === currentUser?.uid;
+
     return (
-      <View style={[styles.userCard, { backgroundColor: colors.surface }]}>
+      <View
+        style={[
+          styles.userCard,
+          { backgroundColor: colors.surface },
+          item.disabled && styles.userCardDisabled,
+        ]}
+      >
         <View style={styles.userTopRow}>
           <View style={[styles.avatar, { backgroundColor: colors.background }]}>
             <Text style={[styles.avatarText, { color: colors.primary }]}>
@@ -152,7 +197,7 @@ export default function AdminUsersScreen() {
             <Text style={[styles.userEmail, { color: colors.textSecondary }]}>{item.email}</Text>
           </View>
           <View style={styles.badgeStack}>
-            <Badge label={active ? 'Active' : 'Inactive'} tone={active ? 'active' : 'inactive'} />
+            <Badge label={statusBadge.label} tone={statusBadge.tone} />
             <Badge label={role === 'admin' ? 'Admin' : 'User'} tone={role} style={styles.badgeGap} />
           </View>
         </View>
@@ -172,6 +217,19 @@ export default function AdminUsersScreen() {
                 {role === 'admin' ? 'User' : 'Admin'}
               </Text>
             </TouchableOpacity>
+            {!isSelf && (
+              <TouchableOpacity
+                onPress={() => handleToggleDisabled(item)}
+                style={styles.actionButton}
+                accessibilityLabel={item.disabled ? 'Reactivate account' : 'Deactivate account'}
+              >
+                <Ionicons
+                  name={item.disabled ? 'lock-open-outline' : 'ban-outline'}
+                  size={18}
+                  color={item.disabled ? colors.primary : colors.danger}
+                />
+              </TouchableOpacity>
+            )}
             <TouchableOpacity onPress={() => handleDelete(item)} style={styles.actionButton}>
               <Ionicons name="trash-outline" size={18} color={colors.danger} />
             </TouchableOpacity>
@@ -357,6 +415,7 @@ const styles = StyleSheet.create({
   list: { paddingHorizontal: SPACING.xl, paddingBottom: SPACING.xl },
   emptyText: { ...TYPOGRAPHY.body, textAlign: 'center', marginTop: SPACING.xl },
   userCard: { borderRadius: RADIUS.lg, padding: SPACING.md, marginBottom: SPACING.sm },
+  userCardDisabled: { opacity: 0.6 },
   userTopRow: { flexDirection: 'row', alignItems: 'flex-start', gap: SPACING.sm },
   avatar: { width: 40, height: 40, borderRadius: RADIUS.pill, alignItems: 'center', justifyContent: 'center' },
   avatarText: { ...TYPOGRAPHY.caption, fontWeight: '700' },

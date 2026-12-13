@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import AuthTextField from '../../components/AuthTextField';
 import PrimaryButton from '../../components/PrimaryButton';
 import DangerButton from '../../components/DangerButton';
+import ReportIssueButton from '../../components/ReportIssueButton';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useScanHistory } from '../../context/ScanHistoryContext';
@@ -333,6 +334,10 @@ export default function SettingsScreen() {
           />
         </View>
 
+        {/* Sends an 'app_problem' report to the admin Reports tab. */}
+        <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>Help & Support</Text>
+        <ReportIssueButton type="app_problem" variant="row" style={styles.reportRow} />
+
         <View style={styles.destructiveRow}>
           <DangerButton
             title="Clear scan history"
@@ -453,6 +458,9 @@ const styles = StyleSheet.create({
   },
   updatePasswordButton: {
     marginTop: SPACING.xs,
+  },
+  reportRow: {
+    marginBottom: SPACING.lg,
   },
   destructiveRow: {
     flexDirection: 'row',

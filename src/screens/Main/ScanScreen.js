@@ -21,6 +21,7 @@ import ScanResultCard from '../../components/ScanResultCard';
 import DetectionOverlay from '../../components/DetectionOverlay';
 import ImageZoomModal from '../../components/ImageZoomModal';
 import SaveOrchidModal from '../../components/SaveOrchidModal';
+import ReportIssueButton from '../../components/ReportIssueButton';
 import { useScanHistory } from '../../context/ScanHistoryContext';
 import { useAuth } from '../../context/AuthContext';
 import * as orchidService from '../../services/firebase/orchidService';
@@ -59,7 +60,8 @@ export default function ScanScreen() {
   const cameraRef = useRef(null);
   // Holds the in-flight/resolved { id, imageUrl } promise from
   // addScanRecord for the current result, so Save can reuse the already-
-  // uploaded photo instead of re-uploading it.
+  // uploaded photo instead of re-uploading it. The Report button awaits
+  // the same promise so admins see the exact photo that was reported.
   const scanRecordPromiseRef = useRef(null);
 
   useEffect(() => {
@@ -286,6 +288,16 @@ export default function ScanScreen() {
           </View>
 
           <ScanResultCard result={result} />
+
+          {/* Lets the user flag a result they think is wrong. The report
+              carries the scan's photo, label and confidence, and shows up
+              in the admin Reports tab as a misclassification report. */}
+          <ReportIssueButton
+            type="wrong_result"
+            result={result}
+            getScanRecord={() => scanRecordPromiseRef.current}
+            style={styles.reportButton}
+          />
         </ScrollView>
 
         <SaveOrchidModal
@@ -557,6 +569,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
   },
   savePillText: { color: '#fff', fontSize: 13, fontWeight: '600', marginLeft: 6 },
+  reportButton: { marginTop: 8 },
 
   // Modal
   modalBackdrop: {
