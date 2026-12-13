@@ -41,6 +41,7 @@ export async function updateUserRole(uid, role) {
   await updateDoc(doc(db, 'users', uid), { role });
 }
 
+<<<<<<< HEAD
 // Activate / deactivate an account. A deactivated user is signed out the
 // moment this write lands (AuthContext listens to their profile doc) and
 // is blocked from signing back in. Firestore rules stop a deactivated user
@@ -53,6 +54,17 @@ export async function setUserDisabled(uid, disabled) {
   await updateDoc(doc(db, 'users', uid), {
     disabled,
     disabledAt: disabled ? serverTimestamp() : null,
+=======
+// Admin-set account status: 'active' | 'inactive' | 'deactivated'.
+// `accountStatus` is what the Users screen shows. `disabled` mirrors it for
+// the Firestore rules, which block a deactivated account (disabled: true)
+// from creating scans, orchids or reports.
+export async function setUserStatus(uid, status) {
+  await updateDoc(doc(db, 'users', uid), {
+    accountStatus: status,
+    disabled: status === 'deactivated',
+    statusUpdatedAt: serverTimestamp(),
+>>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
   });
 }
 

@@ -5,7 +5,11 @@ import { Ionicons } from '@expo/vector-icons';
 import AuthTextField from '../../components/AuthTextField';
 import PrimaryButton from '../../components/PrimaryButton';
 import DangerButton from '../../components/DangerButton';
+<<<<<<< HEAD
 import ReportIssueButton from '../../components/ReportIssueButton';
+=======
+import ReportIssueModal from '../../components/ReportIssueModal';
+>>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useScanHistory } from '../../context/ScanHistoryContext';
@@ -61,6 +65,7 @@ export default function SettingsScreen() {
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [twoFactorError, setTwoFactorError] = useState(null);
   const [isVerifyingTwoFactorCode, setIsVerifyingTwoFactorCode] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
 
   const handleUpdatePassword = async () => {
     const nextErrors = {};
@@ -334,9 +339,27 @@ export default function SettingsScreen() {
           />
         </View>
 
+<<<<<<< HEAD
         {/* Sends an 'app_problem' report to the admin Reports tab. */}
         <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>Help & Support</Text>
         <ReportIssueButton type="app_problem" variant="row" style={styles.reportRow} />
+=======
+        <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>Help & Support</Text>
+        <TouchableOpacity
+          style={[styles.card, styles.linkRow, { backgroundColor: colors.surface }]}
+          onPress={() => setReportVisible(true)}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="flag-outline" size={20} color={colors.primary} />
+          <View style={styles.toggleText}>
+            <Text style={[styles.toggleLabel, { color: colors.textPrimary }]}>Report a problem</Text>
+            <Text style={[styles.toggleDescription, { color: colors.textSecondary }]}>
+              Tell the OrchidVision team about a bug or issue
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+        </TouchableOpacity>
+>>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
 
         <View style={styles.destructiveRow}>
           <DangerButton
@@ -357,6 +380,8 @@ export default function SettingsScreen() {
           />
         </View>
       </ScrollView>
+
+      <ReportIssueModal visible={reportVisible} onClose={() => setReportVisible(false)} />
     </SafeAreaView>
   );
 }
@@ -459,8 +484,15 @@ const styles = StyleSheet.create({
   updatePasswordButton: {
     marginTop: SPACING.xs,
   },
+<<<<<<< HEAD
   reportRow: {
     marginBottom: SPACING.lg,
+=======
+  linkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+>>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
   },
   destructiveRow: {
     flexDirection: 'row',
