@@ -20,22 +20,29 @@ import Badge from '../../components/Badge';
 import FormModal from '../../components/FormModal';
 import { RADIUS, SPACING, TYPOGRAPHY } from '../../utils/theme';
 import { showAlert } from '../../utils/showAlert';
+import { humanizeLabel } from '../../utils/diseaseInfo';
+import { formatConfidence, toDate } from '../../utils/adminStats';
 
+// Status keys match reportService.REPORT_STATUSES. The middle status is
+// 'in_review' (reportService maps any old 'reviewing' documents to it).
 const STATUS_TONES = {
   open: 'error',
-  reviewing: 'warn',
+  in_review: 'warn',
   resolved: 'active',
   dismissed: 'inactive',
 };
 
 const TYPE_TONES = {
   wrong_result: 'warn',
+  wrong_diagnosis: 'warn',
+  inappropriate_image: 'error',
   app_problem: 'info',
+  other: 'info',
 };
 
 const FILTERS = [
   { key: 'open', label: 'Open' },
-  { key: 'reviewing', label: 'Reviewing' },
+  { key: 'in_review', label: 'Reviewing' },
   { key: 'resolved', label: 'Resolved' },
   { key: 'dismissed', label: 'Dismissed' },
   { key: 'all', label: 'All' },
@@ -47,9 +54,18 @@ const TYPE_FILTERS = [
   { key: 'app_problem', label: 'App problems' },
 ];
 
-function toDate(value) {
-  if (!value) return null;
-  return typeof value.toDate === 'function' ? value.toDate() : value;
+// Both "wrong result" type keys (one per report form that has existed)
+// count as misclassification reports.
+const isWrongResult = (report) => report.type === 'wrong_result' || report.type === 'wrong_diagnosis';
+
+// Reports from the preset-reason form have `reason` + `details`; older ones
+// only have `message`. reportService now writes both text fields.
+const reportTitle = (report) => report.reason || reportService.REPORT_TYPES[report.type] || 'Report';
+const reportText = (report) => report.details || report.message || '';
+
+function modelResultText(report) {
+  const confidence = formatConfidence(report.scanConfidence);
+  return `${humanizeLabel(report.scanLabel) || 'Unknown'}${confidence ? ` · ${confidence}` : ''}`;
 }
 
 function formatDateTime(value) {
@@ -58,14 +74,6 @@ function formatDateTime(value) {
   const day = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   const time = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
   return `${day} · ${time}`;
-}
-
-function prettyLabel(label) {
-  if (!label) return 'Unknown';
-  return String(label)
-    .split('_')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
 }
 
 // Reports tab of the Admin Control Center: user-reported issues and flagged
@@ -107,7 +115,7 @@ export default function AdminReportsScreen() {
     userNames[report.reporterId] || report.reporterName || report.reporterEmail || 'Unknown user';
 
   const counts = useMemo(() => {
-    const result = { open: 0, reviewing: 0, resolved: 0, dismissed: 0, all: reports.length };
+    const result = { open: 0, in_review: 0, resolved: 0, dismissed: 0, all: reports.length };
     reports.forEach((r) => {
       if (result[r.status] != null) result[r.status] += 1;
     });
@@ -119,7 +127,8 @@ export default function AdminReportsScreen() {
       reports.filter(
         (r) =>
           (statusFilter === 'all' || r.status === statusFilter) &&
-          (typeFilter === 'all' || r.type === typeFilter),
+          (typeFilter === 'all' ||
+            (typeFilter === 'wrong_result' ? isWrongResult(r) : r.type === typeFilter)),
       ),
     [reports, statusFilter, typeFilter],
   );
@@ -225,24 +234,21 @@ export default function AdminReportsScreen() {
       <View style={styles.cardBody}>
         {item.scanImageUrl ? (
           <Image source={{ uri: item.scanImageUrl }} style={styles.thumb} />
-        ) : item.type === 'wrong_result' ? (
+        ) : isWrongResult(item) ? (
           <View style={[styles.thumb, styles.thumbEmpty, { backgroundColor: colors.background }]}>
             <Ionicons name="image-outline" size={18} color={colors.textSecondary} />
           </View>
         ) : null}
         <View style={styles.cardText}>
-          <Text style={[styles.reason, { color: colors.textPrimary }]}>{item.reason}</Text>
-          {item.type === 'wrong_result' && item.scanLabel && (
+          <Text style={[styles.reason, { color: colors.textPrimary }]}>{reportTitle(item)}</Text>
+          {isWrongResult(item) && !!item.scanLabel && (
             <Text style={[styles.meta, { color: colors.textSecondary }]}>
-              Model said {prettyLabel(item.scanLabel)}
-              {typeof item.scanConfidence === 'number'
-                ? ` · ${(item.scanConfidence * 100).toFixed(1)}%`
-                : ''}
+              Model said {modelResultText(item)}
             </Text>
           )}
-          {!!item.details && (
+          {!!reportText(item) && (
             <Text style={[styles.details, { color: colors.textPrimary }]} numberOfLines={2}>
-              {item.details}
+              {reportText(item)}
             </Text>
           )}
           <Text style={[styles.meta, { color: colors.textSecondary }]}>
@@ -266,7 +272,7 @@ export default function AdminReportsScreen() {
       <View style={styles.summaryRow}>
         {[
           { key: 'open', label: 'Open', icon: 'alert-circle-outline' },
-          { key: 'reviewing', label: 'Reviewing', icon: 'time-outline' },
+          { key: 'in_review', label: 'Reviewing', icon: 'time-outline' },
           { key: 'resolved', label: 'Resolved', icon: 'checkmark-circle-outline' },
         ].map((card) => (
           <View key={card.key} style={[styles.summaryCard, { backgroundColor: colors.surface }]}>
@@ -355,19 +361,11 @@ export default function AdminReportsScreen() {
               <Image source={{ uri: selectedLive.scanImageUrl }} style={styles.modalImage} resizeMode="cover" />
             )}
 
-            <DetailRow label="Reason" value={selectedLive.reason} colors={colors} />
-            {selectedLive.type === 'wrong_result' && (
-              <DetailRow
-                label="Model result"
-                value={`${prettyLabel(selectedLive.scanLabel)}${
-                  typeof selectedLive.scanConfidence === 'number'
-                    ? ` · ${(selectedLive.scanConfidence * 100).toFixed(1)}% confidence`
-                    : ''
-                }`}
-                colors={colors}
-              />
+            <DetailRow label="Reason" value={reportTitle(selectedLive)} colors={colors} />
+            {isWrongResult(selectedLive) && (
+              <DetailRow label="Model result" value={modelResultText(selectedLive)} colors={colors} />
             )}
-            <DetailRow label="Details" value={selectedLive.details || 'No details given.'} colors={colors} />
+            <DetailRow label="Details" value={reportText(selectedLive) || 'No details given.'} colors={colors} />
             <DetailRow
               label="Reported by"
               value={`${reporterLabel(selectedLive)}${
@@ -376,7 +374,7 @@ export default function AdminReportsScreen() {
               colors={colors}
             />
             <DetailRow label="Sent" value={formatDateTime(selectedLive.createdAt)} colors={colors} />
-            {selectedLive.type === 'wrong_result' && !selectedLive.scanId && (
+            {isWrongResult(selectedLive) && !selectedLive.scanId && (
               <Text style={[styles.note, { color: colors.textSecondary }]}>
                 The scan wasn't saved to history, so there's no scan record to act on.
               </Text>
@@ -397,11 +395,11 @@ export default function AdminReportsScreen() {
             />
 
             <View style={styles.actionGrid}>
-              {selectedLive.status !== 'reviewing' && (
+              {selectedLive.status !== 'in_review' && (
                 <ActionButton
                   label="Mark reviewing"
                   icon="time-outline"
-                  onPress={() => changeStatus('reviewing')}
+                  onPress={() => changeStatus('in_review')}
                   disabled={busy}
                   color={colors.warning}
                 />

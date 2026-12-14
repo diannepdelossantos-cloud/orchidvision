@@ -124,6 +124,18 @@ export async function deleteScan(scanId, userId) {
   }
 }
 
+// Admin review of a scan as a training-data candidate (Data tab → Images).
+// status: 'approved' (worth adding to the Roboflow dataset) | 'rejected'
+// (bad photo / not useful) | null (back to pending). Firestore rules already
+// let admins update any scan.
+export async function setScanReviewStatus(scanId, status, adminUid) {
+  await updateDoc(doc(db, 'scans', scanId), {
+    reviewStatus: status,
+    reviewedBy: status ? adminUid || null : null,
+    reviewedAt: status ? serverTimestamp() : null,
+  });
+}
+
 // Used by the User Management "+ Add" flow. NOTE: this only creates the
 // Firestore profile document, mirroring deleteUserProfile's limitation —
 // it does NOT create a Firebase Auth account, so the invited person can't

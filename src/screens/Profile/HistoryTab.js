@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import ScanRecordRow from '../../components/ScanRecordRow';
 import { useScanHistory } from '../../context/ScanHistoryContext';
@@ -26,7 +26,7 @@ function FilterButton({ label, icon, active, onPress, colors }) {
 }
 
 export default function HistoryTab({ colors, navigation, onOpenRestore }) {
-  const { records, deleteRecord } = useScanHistory();
+  const { records, loading, error, deleteRecord } = useScanHistory();
   const [sourceFilter, setSourceFilter] = useState(null); // null = Recents (all)
   const [editing, setEditing] = useState(false);
 
@@ -88,7 +88,19 @@ export default function HistoryTab({ colors, navigation, onOpenRestore }) {
         </View>
       </View>
 
-      {filteredRecords.length === 0 ? (
+      {loading ? (
+        <View style={styles.emptyState}>
+          <ActivityIndicator color={colors.primary} />
+        </View>
+      ) : error ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="alert-circle-outline" size={40} color={colors.textSecondary} />
+          <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>Couldn't load your scans</Text>
+          <Text style={[styles.emptySubtitle, { color: colors.textSecondary }]}>
+            {error.code || error.message || 'Unknown error'}. Check your connection and try again.
+          </Text>
+        </View>
+      ) : filteredRecords.length === 0 ? (
         <View style={styles.emptyState}>
           <Ionicons name="images-outline" size={40} color={colors.textSecondary} />
           <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>No scans yet</Text>

@@ -25,17 +25,29 @@ export const normalizeLabel = (label) =>
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
 
+// Firestore rejects a write containing `undefined` ("Unsupported field
+// value: undefined"), so every optional field falls back to an empty value
+// instead of passing through whatever the form left unset.
+const toList = (value) => (Array.isArray(value) ? value.filter((item) => String(item || '').trim()) : []);
+
 const toPayload = (entry) => ({
-  name: entry.name,
+  name: String(entry.name || '').trim(),
   classificationLabel: normalizeLabel(entry.classificationLabel),
-  category: entry.category,
-  severity: entry.severity,
-  symptoms: entry.symptoms || [],
-  protocols: entry.protocols || [], // treatment steps
-  prevention: entry.prevention || [],
+  category: entry.category || '',
+  severity: entry.severity || '',
+  symptoms: toList(entry.symptoms),
+  protocols: toList(entry.protocols), // treatment steps
+  prevention: toList(entry.prevention),
   sampleTreatment: entry.sampleTreatment || '',
   updatedAt: serverTimestamp(),
 });
+
+// A nameless entry would vanish from subscribeToAllDiseases (orderBy('name')
+// skips docs without the field), and an empty label can never match a scan.
+function assertRequiredFields(payload) {
+  if (!payload.name) throw new Error('Enter a disease name.');
+  if (!payload.classificationLabel) throw new Error('Enter the classification label the model outputs.');
+}
 
 const fromDoc = (snapshot) => ({ id: snapshot.id, ...snapshot.data() });
 
@@ -64,6 +76,7 @@ async function assertLabelIsUnique(label, ignoreId) {
 
 export async function addDisease(entry) {
   const payload = toPayload(entry);
+  assertRequiredFields(payload);
   await assertLabelIsUnique(payload.classificationLabel);
   const ref = await addDoc(diseasesRef, { ...payload, createdAt: serverTimestamp() });
   return ref.id;
@@ -71,6 +84,7 @@ export async function addDisease(entry) {
 
 export async function updateDisease(id, entry) {
   const payload = toPayload(entry);
+  assertRequiredFields(payload);
   await assertLabelIsUnique(payload.classificationLabel, id);
   await updateDoc(doc(db, COLLECTION, id), payload);
 }

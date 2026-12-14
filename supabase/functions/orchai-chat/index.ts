@@ -144,6 +144,7 @@ const SUPPORTED_LABELS = new Set(SUPPORTED_CONDITIONS.map(normalizeLabel));
 
 type FirestoreValue = {
   stringValue?: string;
+  booleanValue?: boolean;
   arrayValue?: { values?: FirestoreValue[] };
 };
 
@@ -200,6 +201,38 @@ async function fetchKnowledgeBase(firebaseToken: string) {
   } catch (error) {
     console.warn('Knowledge base fetch failed', error);
     return '';
+  }
+}
+
+// Same rule the app enforces at sign-in (authService's registered-account
+// gate and AuthContext's deactivation check): only accounts with a
+// users/{uid} profile that isn't deactivated may use OrchAi. A Firebase ID
+// token stays valid for up to an hour after an admin deactivates or deletes
+// an account, so the app signing them out isn't enough on its own — someone
+// could keep calling this function directly with the old token.
+//
+// Read as the user through the Firestore REST API, so the security rules
+// apply (users can read their own profile). 'unknown' (Firestore hiccup)
+// lets the request through rather than locking everyone out, matching the
+// app's own gate.
+type AccountStatus = 'ok' | 'unregistered' | 'deactivated' | 'unknown';
+
+async function checkAccount(firebaseToken: string, userId: string): Promise<AccountStatus> {
+  try {
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(userId)}`,
+      { headers: { Authorization: `Bearer ${firebaseToken}` } },
+    );
+    if (res.status === 404) return 'unregistered';
+    if (!res.ok) {
+      console.warn('Account check failed', res.status, await res.text());
+      return 'unknown';
+    }
+    const docBody = await res.json();
+    return docBody?.fields?.disabled?.booleanValue === true ? 'deactivated' : 'ok';
+  } catch (error) {
+    console.warn('Account check failed', error);
+    return 'unknown';
   }
 }
 
@@ -343,6 +376,14 @@ Deno.serve(async (req) => {
     userId = payload.sub;
   } catch {
     return json({ error: 'Your session has expired. Please sign in again.' }, 401);
+  }
+
+  const accountStatus = await checkAccount(firebaseToken, userId);
+  if (accountStatus === 'unregistered') {
+    return json({ error: 'This account is not registered. Please sign in again.' }, 403);
+  }
+  if (accountStatus === 'deactivated') {
+    return json({ error: 'Your account has been deactivated by an administrator.' }, 403);
   }
 
   let messages: Array<{ role: string; text: string }>;

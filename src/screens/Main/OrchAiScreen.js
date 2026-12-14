@@ -1,9 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Dimensions,
   FlatList,
   KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,11 +16,15 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useNavigation, useRoute } from '@react-navigation/native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
 import { sendOrchAiMessage } from '../../services/supabase/orchAiService';
+import * as chatService from '../../services/firebase/orchAiChatService';
 import { showAlert } from '../../utils/showAlert';
-import { RADIUS, SHADOW, SPACING, TYPOGRAPHY } from '../../utils/theme';
+import { formatRelativeTime, toDate } from '../../utils/adminStats';
+import { RADIUS, SPACING, TYPOGRAPHY } from '../../utils/theme';
 
 const GREETING = {
   id: 'greeting',
@@ -97,37 +104,269 @@ function TypingBubble({ colors }) {
   );
 }
 
+// Left sidebar (opened from the ☰ button, like Claude's): New chat at the
+// top, then every saved conversation, newest first. Tap a chat to continue
+// it, or the trash icon to delete it.
+const SIDEBAR_WIDTH = Math.min(320, Math.round(Dimensions.get('window').width * 0.82));
+// The native driver isn't available on web; there the JS driver is used.
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+
+function ChatSidebar({ visible, chats, loading, error, activeChatId, colors, onClose, onOpen, onDelete, onNewChat }) {
+  // Stays mounted while the slide-out animation plays, then unmounts.
+  const [mounted, setMounted] = useState(visible);
+  const progress = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (visible) {
+      setMounted(true);
+      Animated.timing(progress, { toValue: 1, duration: 220, useNativeDriver: USE_NATIVE_DRIVER }).start();
+    } else if (mounted) {
+      Animated.timing(progress, { toValue: 0, duration: 180, useNativeDriver: USE_NATIVE_DRIVER }).start(
+        ({ finished }) => finished && setMounted(false),
+      );
+    }
+  }, [visible]);
+
+  if (!mounted) return null;
+
+  const translateX = progress.interpolate({ inputRange: [0, 1], outputRange: [-SIDEBAR_WIDTH, 0] });
+  const now = new Date();
+
+  return (
+    <Modal visible transparent animationType="none" onRequestClose={onClose}>
+      <View style={styles.sidebarRoot}>
+        <Animated.View style={[styles.sidebarBackdrop, { opacity: progress }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close sidebar" />
+        </Animated.View>
+
+        <Animated.View
+          style={[styles.sidebar, { width: SIDEBAR_WIDTH, backgroundColor: colors.surface, transform: [{ translateX }] }]}
+        >
+          <SafeAreaView edges={['top', 'bottom']} style={styles.flex}>
+            <View style={styles.sidebarHeader}>
+              <Text style={[styles.sidebarTitle, { color: colors.textPrimary }]}>OrchAi</Text>
+              <TouchableOpacity onPress={onClose} hitSlop={10} accessibilityLabel="Close sidebar">
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.newChatButton, { backgroundColor: colors.primary }]}
+              onPress={onNewChat}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="create-outline" size={18} color={colors.textInverse} />
+              <Text style={[styles.newChatText, { color: colors.textInverse }]}>New chat</Text>
+            </TouchableOpacity>
+
+            <Text style={[styles.sidebarSection, { color: colors.textSecondary }]}>RECENTS</Text>
+
+            {loading ? (
+              <ActivityIndicator color={colors.primary} style={styles.sidebarSpinner} />
+            ) : error ? (
+              <Text style={[styles.sidebarEmpty, { color: colors.textSecondary }]}>
+                Couldn't load your chats ({error.code || error.message}). Check your connection and try again.
+              </Text>
+            ) : chats.length === 0 ? (
+              <View style={styles.sidebarEmptyWrap}>
+                <Ionicons name="chatbubbles-outline" size={32} color={colors.textSecondary} />
+                <Text style={[styles.sidebarEmpty, { color: colors.textSecondary }]}>
+                  No saved chats yet. Your conversations with OrchAi will appear here.
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                data={chats}
+                keyExtractor={(item) => item.id}
+                contentContainerStyle={styles.chatList}
+                renderItem={({ item }) => {
+                  const active = item.id === activeChatId;
+                  const updated = toDate(item.updatedAt);
+                  return (
+                    <TouchableOpacity
+                      style={[styles.chatRow, active && { backgroundColor: `${colors.primary}1A` }]}
+                      onPress={() => onOpen(item)}
+                      activeOpacity={0.7}
+                    >
+                      <View style={styles.chatRowText}>
+                        <Text
+                          style={[styles.chatTitle, { color: active ? colors.primary : colors.textPrimary }]}
+                          numberOfLines={1}
+                        >
+                          {item.title || 'Untitled chat'}
+                        </Text>
+                        <Text style={[styles.chatMeta, { color: colors.textSecondary }]}>
+                          {updated ? formatRelativeTime(updated, now) : 'Just now'}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => onDelete(item)}
+                        hitSlop={10}
+                        style={styles.chatDelete}
+                        accessibilityLabel="Delete chat"
+                      >
+                        <Ionicons name="trash-outline" size={17} color={colors.textSecondary} />
+                      </TouchableOpacity>
+                    </TouchableOpacity>
+                  );
+                }}
+              />
+            )}
+          </SafeAreaView>
+        </Animated.View>
+      </View>
+    </Modal>
+  );
+}
+
 export default function OrchAiScreen() {
   const { colors } = useTheme();
+  const { user } = useAuth();
+  const route = useRoute();
+  const navigation = useNavigation();
   const [messages, setMessages] = useState([GREETING]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   // This account's daily allowance, as reported by the server with each reply.
   const [usage, setUsage] = useState({ remaining: null, limit: null });
   const listRef = useRef(null);
+  const inputRef = useRef(null);
   // The in-flight request, so Stop and Delete can cancel it.
   const abortRef = useRef(null);
 
-  const send = async (rawText) => {
+  // ---- Saved conversations ----------------------------------------------
+  // chatId is null for a new chat that hasn't been saved yet; it is created
+  // in Firestore after the first message. chatIdRef mirrors it for async
+  // code, and saveChainRef runs saves one at a time so the first two saves
+  // of a new chat can't both create a document.
+  const [chatId, setChatId] = useState(null);
+  const chatIdRef = useRef(null);
+  const saveChainRef = useRef(Promise.resolve());
+  const [chats, setChats] = useState([]);
+  const [chatsLoading, setChatsLoading] = useState(true);
+  const [chatsError, setChatsError] = useState(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    if (!user) {
+      setChats([]);
+      setChatsLoading(false);
+      return undefined;
+    }
+    setChatsLoading(true);
+    return chatService.subscribeToChats(
+      user.uid,
+      (list) => {
+        setChats(list);
+        setChatsError(null);
+        setChatsLoading(false);
+      },
+      (err) => {
+        setChatsError(err);
+        setChatsLoading(false);
+      },
+    );
+  }, [user]);
+
+  const switchToChat = (id) => {
+    chatIdRef.current = id;
+    setChatId(id);
+  };
+
+  // Saves the conversation (creating it on first save). Failures are only
+  // logged: a lost save shouldn't interrupt the chat itself.
+  const persist = (list) => {
+    if (!user || !list.some((m) => m.role === 'user' && !m.isNotice)) return;
+    const targetId = chatIdRef.current;
+    saveChainRef.current = saveChainRef.current
+      .then(async () => {
+        // The user switched chats since this save was queued: drop it.
+        if (chatIdRef.current !== targetId && targetId !== null) return;
+        if (chatIdRef.current) {
+          await chatService.saveChatMessages(chatIdRef.current, list);
+        } else if (targetId === null && chatIdRef.current === null) {
+          const id = await chatService.createChat(user.uid, list);
+          switchToChat(id);
+        }
+      })
+      .catch((error) => {
+        console.warn('[OrchAiScreen] could not save chat', { code: error?.code, message: error?.message });
+      });
+  };
+
+  // Arriving from a scan result's OrchAi button (route.params.scanTopic).
+  //   autoSend + newChat (what ScanScreen sends after the user answers Yes
+  //   to "Ask AI about your orchid?"): starts a brand-new conversation and
+  //   sends the question straight away.
+  //   Otherwise: adds a topic note to the open chat and only fills the
+  //   question into the input box.
+  // The param is cleared right after, so switching tabs later doesn't
+  // re-apply it; `nonce` lets the same result be asked again.
+  const scanTopic = route.params?.scanTopic;
+  useEffect(() => {
+    if (!scanTopic) return undefined;
+    navigation.setParams({ scanTopic: undefined });
+
+    const topicNote = {
+      id: `t-${scanTopic.nonce}`,
+      role: 'model',
+      text: `Topic: your scan result — ${scanTopic.conditionName} (${scanTopic.confidencePct}% confidence).`,
+      isNotice: true,
+    };
+    const question = scanTopic.question.slice(0, MAX_INPUT_LENGTH);
+
+    if (scanTopic.autoSend) {
+      const base = scanTopic.newChat ? [GREETING, topicNote] : [...messages, topicNote];
+      if (scanTopic.newChat) {
+        cancelPending();
+        switchToChat(null); // the first save creates a new saved chat
+        setSidebarOpen(false);
+      }
+      setInput('');
+      send(question, { base, force: true });
+      return undefined;
+    }
+
+    setMessages((prev) => [
+      ...prev,
+      { ...topicNote, text: `${topicNote.text} Edit the question below if you like, then send it.` },
+    ]);
+    setInput(question);
+    // Give the tab a moment to appear before focusing, or the keyboard
+    // may not open.
+    const timer = setTimeout(() => inputRef.current?.focus(), 300);
+    return () => clearTimeout(timer);
+  }, [scanTopic?.nonce]);
+
+  // `base` replaces the current messages as the start of the conversation
+  // (used when a new chat is opened and sent in the same step, before the
+  // state update has landed). `force` skips the "already sending" guard for
+  // that case, since cancelPending() has just stopped the old request.
+  const send = async (rawText, { base, force = false } = {}) => {
     const text = rawText.trim();
-    if (!text || sending) return;
+    if (!text || (sending && !force)) return;
 
     const userMessage = { id: `u-${Date.now()}`, role: 'user', text };
+    const withUser = [...(base || messages), userMessage];
     // Error and notice bubbles are UI-only, so they're left out of the history sent to Gemini.
-    const history = [...messages.filter((m) => !m.isError && !m.isNotice), userMessage];
-    setMessages((prev) => [...prev, userMessage]);
+    const history = withUser.filter((m) => !m.isError && !m.isNotice);
+    setMessages(withUser);
     setInput('');
     setSending(true);
+    persist(withUser);
 
     const controller = new AbortController();
     abortRef.current = controller;
+    const sentFromChat = chatIdRef.current;
 
     try {
       const { reply, remaining, limit } = await sendOrchAiMessage(history, { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (remaining !== null) setUsage({ remaining, limit });
-      setMessages((prev) => [...prev, { id: `m-${Date.now()}`, role: 'model', text: reply }]);
+      const withReply = [...withUser, { id: `m-${Date.now()}`, role: 'model', text: reply }];
+      setMessages(withReply);
+      // Only save if the user is still in the chat this question belongs to.
+      if (chatIdRef.current === sentFromChat || sentFromChat === null) persist(withReply);
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error.remaining != null) setUsage({ remaining: error.remaining, limit: error.limit });
@@ -154,29 +393,55 @@ export default function OrchAiScreen() {
     setMessages((prev) => [...prev, { id: `n-${Date.now()}`, role: 'model', text: 'Response stopped.', isNotice: true }]);
   };
 
-  const confirmDelete = () => {
-    setMenuOpen(false);
-    showAlert('Delete conversation?', 'All messages in this chat will be removed. This cannot be undone.', [
+  // Clears the screen to an empty, unsaved chat.
+  const startNewChat = () => {
+    cancelPending();
+    switchToChat(null);
+    setMessages([GREETING]);
+    setInput('');
+    setSidebarOpen(false);
+  };
+
+  const openChat = (chat) => {
+    cancelPending();
+    switchToChat(chat.id);
+    setMessages([GREETING, ...(chat.messages || [])]);
+    setInput('');
+    setSidebarOpen(false);
+  };
+
+  const deleteSavedChat = (chat) => {
+    showAlert('Delete this chat?', `"${chat.title || 'Untitled chat'}" will be removed. This cannot be undone.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
-        onPress: () => {
-          cancelPending();
-          setMessages([GREETING]);
-          setInput('');
+        onPress: async () => {
+          try {
+            await chatService.deleteChat(chat.id);
+            if (chatIdRef.current === chat.id) startNewChat();
+          } catch (error) {
+            showAlert('Could not delete chat', error?.message || 'Please try again.');
+          }
         },
       },
     ]);
   };
 
   const canSend = input.trim().length > 0 && !sending;
-  const hasConversation = messages.length > 1 || sending;
 
   return (
     <SafeAreaView edges={['top']} style={[styles.container, { backgroundColor: colors.background }]}>
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
         <View style={[styles.header, { borderBottomColor: colors.border }]}>
+          <TouchableOpacity
+            style={styles.headerButton}
+            onPress={() => setSidebarOpen(true)}
+            hitSlop={8}
+            accessibilityLabel="Open chats sidebar"
+          >
+            <Ionicons name="menu" size={24} color={colors.textPrimary} />
+          </TouchableOpacity>
           <View style={styles.headerText}>
             <View style={styles.titleRow}>
               <Text style={[styles.title, { color: colors.textPrimary }]}>OrchAi</Text>
@@ -186,32 +451,20 @@ export default function OrchAiScreen() {
               Ask about Waling-waling symptoms, care, and treatment
             </Text>
           </View>
-          <TouchableOpacity
-            style={styles.menuButton}
-            onPress={() => setMenuOpen(true)}
-            hitSlop={8}
-            accessibilityLabel="Chat options"
-          >
-            <Ionicons name="ellipsis-vertical" size={20} color={colors.textPrimary} />
-          </TouchableOpacity>
         </View>
 
-        <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
-          <Pressable style={styles.menuBackdrop} onPress={() => setMenuOpen(false)}>
-            <SafeAreaView edges={['top']}>
-              <View style={[styles.menu, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <TouchableOpacity
-                  style={[styles.menuItem, { opacity: hasConversation ? 1 : 0.4 }]}
-                  onPress={confirmDelete}
-                  disabled={!hasConversation}
-                >
-                  <Ionicons name="trash-outline" size={18} color={colors.danger} />
-                  <Text style={[styles.menuItemText, { color: colors.danger }]}>Delete conversation</Text>
-                </TouchableOpacity>
-              </View>
-            </SafeAreaView>
-          </Pressable>
-        </Modal>
+        <ChatSidebar
+          visible={sidebarOpen}
+          chats={chats}
+          loading={chatsLoading}
+          error={chatsError}
+          activeChatId={chatId}
+          colors={colors}
+          onClose={() => setSidebarOpen(false)}
+          onOpen={openChat}
+          onDelete={deleteSavedChat}
+          onNewChat={startNewChat}
+        />
 
         <FlatList
           ref={listRef}
@@ -251,6 +504,7 @@ export default function OrchAiScreen() {
         <View style={styles.inputWrap}>
           <View style={[styles.inputBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <TextInput
+              ref={inputRef}
               style={[styles.input, { color: colors.textPrimary }]}
               placeholder="Ask about your orchid's health..."
               placeholderTextColor={colors.textSecondary}
@@ -309,25 +563,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerText: { flex: 1 },
-  menuButton: { padding: SPACING.xs, marginTop: SPACING.xs },
-  menuBackdrop: { flex: 1 },
-  menu: {
-    alignSelf: 'flex-end',
-    marginTop: SPACING.xxl,
-    marginRight: SPACING.md,
-    borderWidth: 1,
-    borderRadius: RADIUS.md,
-    paddingVertical: SPACING.xs,
-    ...SHADOW.soft,
-  },
-  menuItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm + 2,
-  },
-  menuItemText: { ...TYPOGRAPHY.body, fontWeight: '600' },
+  headerButton: { padding: SPACING.xs, marginTop: 2, marginRight: SPACING.sm },
   notice: { ...TYPOGRAPHY.caption, textAlign: 'center', fontStyle: 'italic' },
   titleRow: { flexDirection: 'row', alignItems: 'baseline', gap: SPACING.sm },
   title: { ...TYPOGRAPHY.h1 },
@@ -389,4 +625,51 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginLeft: SPACING.sm,
   },
+
+  // Chats sidebar
+  sidebarRoot: { flex: 1, flexDirection: 'row' },
+  sidebarBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.4)' },
+  sidebar: {
+    height: '100%',
+    paddingHorizontal: SPACING.md,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    shadowOffset: { width: 2, height: 0 },
+    elevation: 8,
+  },
+  sidebarHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: SPACING.md,
+    marginBottom: SPACING.md,
+  },
+  sidebarTitle: { ...TYPOGRAPHY.h2 },
+  newChatButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.xs,
+    borderRadius: RADIUS.pill,
+    paddingVertical: SPACING.sm + 2,
+    marginBottom: SPACING.lg,
+  },
+  newChatText: { ...TYPOGRAPHY.body, fontWeight: '700' },
+  sidebarSection: { ...TYPOGRAPHY.caption, fontSize: 11, fontWeight: '800', letterSpacing: 0.5, marginBottom: SPACING.xs },
+  sidebarSpinner: { marginVertical: SPACING.xl },
+  sidebarEmptyWrap: { alignItems: 'center', gap: SPACING.sm, paddingVertical: SPACING.xl },
+  sidebarEmpty: { ...TYPOGRAPHY.caption, textAlign: 'center' },
+  chatList: { paddingBottom: SPACING.lg },
+  chatRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: RADIUS.md,
+    paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.sm,
+  },
+  chatRowText: { flex: 1 },
+  chatTitle: { ...TYPOGRAPHY.body, fontWeight: '600' },
+  chatMeta: { ...TYPOGRAPHY.caption, fontSize: 11, marginTop: 1 },
+  chatDelete: { paddingLeft: SPACING.sm, paddingVertical: SPACING.xs },
 });

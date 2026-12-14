@@ -35,11 +35,26 @@ function scansCollection() {
 // Real-time subscription to every scan record (active and soft-deleted) for
 // the signed-in user, newest first. The context splits active/deleted so
 // screens never have to filter deletedAt themselves.
-export function subscribeToScanRecords(uid, callback) {
+//
+// where(userId) + orderBy(createdAt) needs a composite index. If it's
+// missing, Firestore fails the listener with failed-precondition and logs a
+// link that creates it — onError surfaces that instead of an empty History.
+//
+// serverTimestamps: 'estimate' makes a just-written deletedAt/createdAt read
+// as the local time instead of null until the server confirms it, so a scan
+// you just deleted doesn't flash back into History for a moment.
+export function subscribeToScanRecords(uid, callback, onError) {
   const q = query(scansCollection(), where('userId', '==', uid), orderBy('createdAt', 'desc'));
-  return onSnapshot(q, (snapshot) => {
-    callback(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
-  });
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      callback(snapshot.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) })));
+    },
+    (error) => {
+      console.error('[scanRecordService] subscribeToScanRecords failed', { code: error?.code, message: error?.message });
+      onError?.(error);
+    },
+  );
 }
 
 // Same pattern as authService.uploadAvatar: read the local file as base64
@@ -92,7 +107,13 @@ async function nextScanName(uid) {
 // can reuse the already-uploaded photo instead of re-uploading it.
 // Pass `name` (the orchid's nickname) to store the record under that name;
 // without it, the auto-numbered "Waling-Waling #N" name is used.
-export async function createScanRecord(uid, { name: givenName, label, confidence, imageUri, source, detections = [] }) {
+//
+// `isPreview` marks a result from the web preview's random stand-in model
+// (predictionService), so the admin screens can leave it out of statistics.
+export async function createScanRecord(
+  uid,
+  { name: givenName, label, confidence, imageUri, source, detections = [], isPreview = false },
+) {
   const scanRef = doc(scansCollection());
   const [name, imageUrl] = await Promise.all([
     givenName ? Promise.resolve(givenName) : nextScanName(uid),
@@ -112,6 +133,7 @@ export async function createScanRecord(uid, { name: givenName, label, confidence
     // nothing above threshold, same as a healthy scan.
     detections,
     orchidId: null,
+    isPreview: !!isPreview,
     createdAt: serverTimestamp(),
     deletedAt: null,
   });
@@ -162,10 +184,13 @@ export async function permanentlyDeleteScanRecord(uid, scanId) {
   const orchidId = (await getDoc(scanRef).catch(() => null))?.data()?.orchidId;
 
   await deleteDoc(scanRef);
+  // Non-fatal either way — the record itself is already gone. supabase-js
+  // reports storage failures in the returned `error` rather than throwing.
   try {
-    await supabase.storage.from('scans').remove([`${uid}/${scanId}.jpg`]);
+    const { error } = await supabase.storage.from('scans').remove([`${uid}/${scanId}.jpg`]);
+    if (error) console.warn('[scanRecordService] scan image cleanup failed', { scanId, message: error.message });
   } catch (error) {
-    // Non-fatal — the record itself is already gone.
+    console.warn('[scanRecordService] scan image cleanup failed', { scanId, message: error?.message });
   }
 
   // A deleted orchid is erased for good once its last scan is gone (it can

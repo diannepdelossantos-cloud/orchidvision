@@ -42,8 +42,12 @@ export function toDate(value) {
 // document so RestoreScreen can recover it. adminService.subscribeToAllScans
 // returns those too, so every aggregate must filter them out — otherwise
 // "Total Scans" counts trashed records and goes UP when a user deletes one.
+//
+// Web-preview scans (isPreview: true) are left out too: on web the app has
+// no real model and produces random results, which would otherwise skew the
+// dashboard, condition report and review queue.
 export function activeScans(scans = []) {
-  return scans.filter((scan) => !scan.deletedAt);
+  return scans.filter((scan) => !scan.deletedAt && !scan.isPreview);
 }
 
 export function deletedScans(scans = []) {

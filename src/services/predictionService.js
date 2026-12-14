@@ -120,7 +120,24 @@ async function imageToInput(uri) {
   return input;
 }
 
-function buildResult(scores) {
+// The bundled classifier was exported from PyTorch without a final softmax
+// layer, so model.run() returns raw logits (e.g. 1.96, -0.4), not
+// probabilities — which is how scans ended up saying "Confidence 196.1%".
+// Softmax turns them into 0-1 probabilities that add up to 1. If a future
+// export already includes softmax, the scores are passed through unchanged.
+function toProbabilities(scores) {
+  const sum = scores.reduce((a, b) => a + b, 0);
+  const alreadyProbabilities = scores.every((s) => s >= 0 && s <= 1) && Math.abs(sum - 1) < 0.01;
+  if (alreadyProbabilities) return scores;
+
+  const max = Math.max(...scores); // subtract the max so Math.exp can't overflow
+  const exps = scores.map((s) => Math.exp(s - max));
+  const total = exps.reduce((a, b) => a + b, 0);
+  return exps.map((e) => e / total);
+}
+
+function buildResult(rawScores) {
+  const scores = toProbabilities(rawScores);
   const ranked = LABELS
     .map((label, i) => ({ label, score: scores[i] }))
     .sort((a, b) => b.score - a.score);
@@ -141,11 +158,15 @@ function buildResult(scores) {
 // actual MobileNetV3 model end to end; if that native module is missing
 // there (e.g. Expo Go instead of a dev client), predictDisease throws a
 // real error instead of silently pretending to have classified anything.
+//
+// The result carries isMock: true so ScanScreen can label it as a preview
+// and refuse to save or report it — random results written to Firestore
+// would pollute the admin dashboard, condition report and review queue.
 async function runWebPreviewMock() {
   await new Promise((r) => setTimeout(r, 1200));
   const raw = LABELS.map(() => Math.random());
   const sum = raw.reduce((a, b) => a + b, 0);
-  return buildResult(raw.map((v) => v / sum));
+  return { ...buildResult(raw.map((v) => v / sum)), isMock: true };
 }
 
 export async function predictDisease(imageUri) {

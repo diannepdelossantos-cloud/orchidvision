@@ -31,14 +31,17 @@ export default function AdminDashboardScreen() {
   const [users, setUsers] = useState([]);
   const [scans, setScans] = useState([]);
   const [diseases, setDiseases] = useState([]);
+  const [loadError, setLoadError] = useState(null);
 
   // Relative timestamps in the activity feed would otherwise freeze at
   // whatever they read when the snapshot last changed.
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    const unsubscribeUsers = adminService.subscribeToAllUsers(setUsers);
-    const unsubscribeScans = adminService.subscribeToAllScans(setScans);
+    // Without the error callbacks, a denied read (rules, missing index) just
+    // leaves every figure at zero, which looks like real data.
+    const unsubscribeUsers = adminService.subscribeToAllUsers(setUsers, setLoadError);
+    const unsubscribeScans = adminService.subscribeToAllScans(setScans, setLoadError);
     const unsubscribeDiseases = diseasesService.subscribeToAllDiseases(setDiseases);
     return () => {
       unsubscribeUsers();
@@ -83,6 +86,12 @@ export default function AdminDashboardScreen() {
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll}>
         <AdminHeader title="Dashboard" subtitle="System overview & activity" />
+
+        {!!loadError && (
+          <Text style={[styles.loadError, { color: colors.danger }]}>
+            Couldn't load dashboard data. Check your connection and admin permissions.
+          </Text>
+        )}
 
         <View style={styles.statsGrid}>
           {stats.map((stat) => (
@@ -172,6 +181,7 @@ export default function AdminDashboardScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   scroll: { paddingBottom: SPACING.xxl },
+  loadError: { ...TYPOGRAPHY.caption, paddingHorizontal: SPACING.xl, marginBottom: SPACING.sm },
   statsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',

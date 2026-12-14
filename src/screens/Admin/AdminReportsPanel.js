@@ -37,6 +37,12 @@ import {
   toDate,
 } from '../../utils/adminStats';
 
+// The user's own words. Reports from the preset-reason form store them in
+// `details`; older ones only have `message`. reportService writes both now.
+function reportText(report) {
+  return report.details || report.message || '';
+}
+
 // Reports view inside the Users tab: user-reported issues and flagged
 // content. `reports` and `users` come from AdminUsersScreen, which already
 // subscribes to both.
@@ -102,9 +108,9 @@ export default function AdminReportsPanel({ reports, users }) {
             {item.scanLabel ? ` · ${resolveLabelName(item.scanLabel, nameMap)}` : ''}
             {date ? ` · ${formatRelativeTime(date, now)}` : ''}
           </Text>
-          {!!item.message && (
+          {!!(item.reason || reportText(item)) && (
             <Text style={[styles.reportMessage, { color: colors.textPrimary }]} numberOfLines={2}>
-              {item.message}
+              {[item.reason, reportText(item)].filter(Boolean).join(' — ')}
             </Text>
           )}
         </View>
@@ -242,7 +248,7 @@ function ReportDetailModal({ report, reporter, reportedUser, reporterLabel, cond
       return;
     }
     const name = target.fullName || target.email || who;
-    showAlert(`Deactivate ${name}?`, 'They will be blocked from scanning and saving orchids.', [
+    showAlert(`Deactivate ${name}?`, 'They will be signed out and blocked from signing in.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Deactivate',
@@ -277,9 +283,16 @@ function ReportDetailModal({ report, reporter, reportedUser, reporterLabel, cond
               {date ? ` · ${date.toLocaleString()}` : ''}
             </Text>
 
-            {!!report.message && (
+            {!!report.reason && (
+              <>
+                <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>REASON</Text>
+                <Text style={[styles.reasonText, { color: colors.textPrimary }]}>{report.reason}</Text>
+              </>
+            )}
+
+            {!!reportText(report) && (
               <View style={[styles.quote, { backgroundColor: colors.background }]}>
-                <Text style={[styles.quoteText, { color: colors.textPrimary }]}>{report.message}</Text>
+                <Text style={[styles.quoteText, { color: colors.textPrimary }]}>{reportText(report)}</Text>
               </View>
             )}
 
@@ -439,6 +452,7 @@ const styles = StyleSheet.create({
   sheetTitle: { ...TYPOGRAPHY.h2 },
   sheetScroll: { paddingHorizontal: SPACING.xl, paddingBottom: SPACING.xxl },
   metaLine: { ...TYPOGRAPHY.caption, marginBottom: SPACING.md },
+  reasonText: { ...TYPOGRAPHY.body, fontWeight: '700', marginBottom: SPACING.md },
   quote: { borderRadius: RADIUS.md, padding: SPACING.md, marginBottom: SPACING.md },
   quoteText: { ...TYPOGRAPHY.body },
   scanBox: { marginBottom: SPACING.md },

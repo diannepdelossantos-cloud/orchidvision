@@ -27,6 +27,14 @@ function orchidsCollection() {
 // most recently scanned first. Without an error callback, onSnapshot leaves
 // the caller's loading state stuck forever on any failure (denied rules, an
 // index still building, etc.) instead of surfacing it.
+//
+// where(userId) + orderBy(lastScanAt) needs a composite index; the first
+// failure logs a link that creates it.
+//
+// serverTimestamps: 'estimate' — a just-saved orchid's lastScanAt/deletedAt
+// read as local time instead of null until the server confirms them, so a
+// new orchid sorts to the top immediately and a deleted one disappears at
+// once instead of flickering.
 export function subscribeToOrchids(uid, callback, onError) {
   const q = query(orchidsCollection(), where('userId', '==', uid), orderBy('lastScanAt', 'desc'));
   return onSnapshot(
@@ -36,7 +44,7 @@ export function subscribeToOrchids(uid, callback, onError) {
       // them back) but are hidden from My Orchids.
       callback(
         snapshot.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
+          .map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }))
           .filter((o) => !o.deletedAt),
       );
     },
@@ -103,7 +111,7 @@ export function subscribeToOrchid(orchidId, callback, onError) {
     doc(db, 'orchids', orchidId),
     (snapshot) => {
       // A deleted (restorable) orchid reads as gone on the detail screen.
-      const data = snapshot.exists() ? snapshot.data() : null;
+      const data = snapshot.exists() ? snapshot.data({ serverTimestamps: 'estimate' }) : null;
       callback(data && !data.deletedAt ? { id: snapshot.id, ...data } : null);
     },
     (error) => {
@@ -131,7 +139,7 @@ export function subscribeToOrchidScans(uid, orchidId, callback, onError) {
       // Scans sitting in History → Restore aren't part of the orchid's history.
       callback(
         snapshot.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
+          .map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }))
           .filter((s) => !s.deletedAt),
       );
     },

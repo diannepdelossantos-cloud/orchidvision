@@ -7,6 +7,7 @@ import FormModal from './FormModal';
 import PrimaryButton from './PrimaryButton';
 import * as reportService from '../services/firebase/reportService';
 import { showAlert } from '../utils/showAlert';
+import { humanizeLabel } from '../utils/diseaseInfo';
 import { RADIUS, SPACING, TYPOGRAPHY } from '../utils/theme';
 
 const MAX_DETAILS = 500;
@@ -24,9 +25,14 @@ const MAX_DETAILS = 500;
 //   Settings (general problem):
 //     <ReportIssueButton type="app_problem" variant="row" />
 //
-// `getScanRecord` returns the { id, imageUrl } promise ScanScreen already
-// keeps for the saved scan, so the admin sees the exact photo that was
-// flagged without uploading it a second time.
+// Variants: 'link' (red text button), 'row' (card row for Settings) and
+// 'subtle' (grey underlined "Report this result" under a scan result).
+//
+// `getScanRecord` returns the { id, imageUrl } promise for the saved scan,
+// if there is one, so the admin sees the exact photo that was flagged
+// without uploading it a second time. When the scan hasn't been saved, the
+// report still goes through with the label and confidence only (the admin
+// Reports panel says so).
 export default function ReportIssueButton({
   type = 'app_problem',
   result = null,
@@ -107,6 +113,11 @@ export default function ReportIssueButton({
           <Text style={[styles.rowText, { color: colors.textPrimary }]}>{buttonLabel}</Text>
           <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
         </TouchableOpacity>
+      ) : variant === 'subtle' ? (
+        <TouchableOpacity onPress={() => setVisible(true)} style={[styles.link, style]}>
+          <Ionicons name="flag-outline" size={15} color={colors.textSecondary} />
+          <Text style={[styles.subtleText, { color: colors.textSecondary }]}>{buttonLabel}</Text>
+        </TouchableOpacity>
       ) : (
         <TouchableOpacity onPress={() => setVisible(true)} style={[styles.link, style]}>
           <Ionicons name="flag-outline" size={15} color={colors.danger} />
@@ -119,7 +130,7 @@ export default function ReportIssueButton({
           <View style={[styles.scanSummary, { backgroundColor: colors.background }]}>
             <Text style={[styles.scanSummaryLabel, { color: colors.textSecondary }]}>Result you're reporting</Text>
             <Text style={[styles.scanSummaryValue, { color: colors.textPrimary }]}>
-              {prettyLabel(result.top.label)} · {(result.top.score * 100).toFixed(1)}%
+              {humanizeLabel(result.top.label) || 'Unknown'} · {(result.top.score * 100).toFixed(1)}%
             </Text>
           </View>
         )}
@@ -186,14 +197,6 @@ export default function ReportIssueButton({
   );
 }
 
-function prettyLabel(label) {
-  if (!label) return 'Unknown';
-  return String(label)
-    .split('_')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
-}
-
 const styles = StyleSheet.create({
   link: {
     flexDirection: 'row',
@@ -204,6 +207,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.md,
   },
   linkText: { ...TYPOGRAPHY.caption, fontWeight: '700' },
+  subtleText: { ...TYPOGRAPHY.caption, fontWeight: '600', textDecorationLine: 'underline' },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

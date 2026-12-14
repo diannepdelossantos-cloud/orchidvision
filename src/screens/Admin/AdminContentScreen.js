@@ -59,7 +59,10 @@ export default function AdminContentScreen() {
         {
           text: 'Delete',
           style: 'destructive',
-          onPress: () => adminService.deleteScan(item.id, item.userId),
+          onPress: () =>
+            adminService
+              .deleteScan(item.id, item.userId)
+              .catch((error) => showAlert('Could not delete', error?.message || 'Please try again.')),
         },
       ],
     );

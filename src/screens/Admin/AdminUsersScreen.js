@@ -6,8 +6,6 @@ import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import * as adminService from '../../services/firebase/adminService';
 import AdminHeader from '../../components/AdminHeader';
-import AdminReportsPanel from './AdminReportsPanel';
-import { subscribeToAllReports } from '../../services/firebase/reportService';
 import Badge from '../../components/Badge';
 import FormModal from '../../components/FormModal';
 import AuthTextField from '../../components/AuthTextField';
@@ -30,7 +28,8 @@ const STATUS_META = {
   deactivated: { label: 'Deactivated', tone: 'severe', hint: 'Signed out and blocked from signing in' },
 };
 
-// Users tab of the Admin Control Center. Live-subscribes to both `users` and
+// Users tab of the Admin Control Center. User reports live in their own
+// Reports tab (AdminReportsScreen), not here. Live-subscribes to both `users` and
 // `scans`: per-user scan totals and last-active dates are counted from the
 // scans collection rather than read off users/{uid}.scanCount, which is a
 // naming sequence for scan titles and never goes down (see adminStats.js).
@@ -39,9 +38,6 @@ export default function AdminUsersScreen() {
   const { user: currentUser } = useAuth();
   // User whose status picker is open (null = closed).
   const [statusTarget, setStatusTarget] = useState(null);
-  // 'users' = the user list, 'reports' = user-reported issues / flagged content.
-  const [view, setView] = useState('users');
-  const [reports, setReports] = useState([]);
   const [users, setUsers] = useState([]);
   const [scans, setScans] = useState([]);
   const [search, setSearch] = useState('');
@@ -57,18 +53,15 @@ export default function AdminUsersScreen() {
   useEffect(() => {
     const unsubscribeUsers = adminService.subscribeToAllUsers(setUsers, setLoadError);
     const unsubscribeScans = adminService.subscribeToAllScans(setScans, setLoadError);
-    const unsubscribeReports = subscribeToAllReports(setReports, setLoadError);
     return () => {
       unsubscribeUsers();
       unsubscribeScans();
-      unsubscribeReports();
     };
   }, []);
 
   const scanSummary = useMemo(() => buildUserScanSummary(scans), [scans]);
 
   const adminCount = users.filter((u) => u.role === 'admin').length;
-  const openReportCount = reports.filter((r) => r.status === 'open').length;
   const userCount = users.length - adminCount;
 
   const filteredUsers = useMemo(() => {
@@ -297,36 +290,6 @@ export default function AdminUsersScreen() {
         </Text>
       )}
 
-      <View style={[styles.segment, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        {[
-          { key: 'users', label: 'Users', icon: 'people-outline' },
-          { key: 'reports', label: 'Reports', icon: 'flag-outline' },
-        ].map((tab) => {
-          const active = view === tab.key;
-          return (
-            <TouchableOpacity
-              key={tab.key}
-              style={[styles.segmentTab, active && { backgroundColor: colors.primary }]}
-              onPress={() => setView(tab.key)}
-            >
-              <Ionicons name={tab.icon} size={15} color={active ? colors.textInverse : colors.textSecondary} />
-              <Text style={[styles.segmentText, { color: active ? colors.textInverse : colors.textSecondary }]}>
-                {tab.label}
-              </Text>
-              {tab.key === 'reports' && openReportCount > 0 && (
-                <View style={[styles.countPill, { backgroundColor: active ? colors.textInverse : colors.danger }]}>
-                  <Text style={[styles.countText, { color: active ? colors.primary : '#fff' }]}>{openReportCount}</Text>
-                </View>
-              )}
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
-      {view === 'reports' ? (
-        <AdminReportsPanel reports={reports} users={users} />
-      ) : (
-      <>
       <View style={styles.summaryRow}>
         <View style={[styles.summaryCard, styles.summaryCardDark, { backgroundColor: colors.primaryDark }]}>
           <Ionicons name="shield-checkmark-outline" size={16} color={colors.textInverse} />
@@ -394,8 +357,6 @@ export default function AdminUsersScreen() {
           <Text style={[styles.emptyText, { color: colors.textSecondary }]}>No users match your filters.</Text>
         }
       />
-      </>
-      )}
 
       {/* ---------- Status picker: shows the two statuses it isn't ---------- */}
       <Modal
@@ -493,26 +454,6 @@ export default function AdminUsersScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   loadError: { ...TYPOGRAPHY.caption, paddingHorizontal: SPACING.xl, marginBottom: SPACING.sm },
-  segment: {
-    flexDirection: 'row',
-    marginHorizontal: SPACING.xl,
-    marginBottom: SPACING.md,
-    borderWidth: 1,
-    borderRadius: RADIUS.pill,
-    padding: 3,
-  },
-  segmentTab: {
-    flex: 1,
-    height: 36,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    borderRadius: RADIUS.pill,
-  },
-  segmentText: { ...TYPOGRAPHY.caption, fontWeight: '700', lineHeight: 16 },
-  countPill: { minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  countText: { fontSize: 11, lineHeight: 13, fontWeight: '800' },
   summaryRow: { flexDirection: 'row', gap: SPACING.md, paddingHorizontal: SPACING.xl, marginBottom: SPACING.md },
   summaryCard: { flex: 1, borderRadius: RADIUS.lg, padding: SPACING.md },
   summaryCardDark: {},

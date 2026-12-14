@@ -5,14 +5,13 @@ import {
   TouchableOpacity,
   Image,
   StyleSheet,
-  Alert,
   ScrollView,
   Modal,
   ActivityIndicator,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../../services/firebase/firebaseConfig';
@@ -25,22 +24,37 @@ import ImageZoomModal from '../../components/ImageZoomModal';
 import SaveOrchidModal from '../../components/SaveOrchidModal';
 import ReportIssueButton from '../../components/ReportIssueButton';
 import RegisterOrchidModal from '../../components/RegisterOrchidModal';
-import ReportIssueModal from '../../components/ReportIssueModal';
 import { logError } from '../../utils/errorLogger';
 import { useScanHistory } from '../../context/ScanHistoryContext';
 import { useAuth } from '../../context/AuthContext';
 import * as orchidService from '../../services/firebase/orchidService';
-import { TARGET_SPECIES } from '../../utils/diseaseInfo';
+import { TARGET_SPECIES, humanizeLabel, isHealthyLabel } from '../../utils/diseaseInfo';
+import { useDiseases } from '../../context/DiseasesContext';
 import { showAlert } from '../../utils/showAlert';
 
 // Must match the <Tab.Screen name="..."> in MainTabNavigator.js exactly.
 const MY_ORCHIDS_ROUTE = 'MyOrchids';
+const ORCHAI_ROUTE = 'OrchAi';
+
+// The question OrchAi opens with when the user taps "Ask OrchAi" on a
+// result. Written in the user's voice so it reads naturally in the chat,
+// and it names the condition the way the knowledge base does.
+function buildOrchAiQuestion(conditionName, healthy, confidencePct, isConfident) {
+  const lowConfidence = isConfident
+    ? ''
+    : ' The confidence was low, so what should I check before treating it?';
+  if (healthy) {
+    return `My Waling-waling scan came back Healthy (${confidencePct}% confidence). How do I keep it healthy?${lowConfidence}`;
+  }
+  return `My Waling-waling scan shows ${conditionName} (${confidencePct}% confidence). What causes it, and how should I treat it?${lowConfidence}`;
+}
 
 export default function ScanScreen() {
   const navigation = useNavigation();
   const route = useRoute();
   const { user } = useAuth();
   const { addScanRecord } = useScanHistory();
+  const { byLabel } = useDiseases();
 
   const [permission, requestPermission] = useCameraPermissions();
   const [capturedImage, setCapturedImage] = useState(null);
@@ -63,7 +77,14 @@ export default function ScanScreen() {
   const [savedScanId, setSavedScanId] = useState(null);
   const [scanSource, setScanSource] = useState('Scanned');
   const [zoomVisible, setZoomVisible] = useState(false);
-  const [reportVisible, setReportVisible] = useState(false);
+  // "Ask AI about your orchid?" confirmation, opened by the OrchAi button.
+  const [askAiVisible, setAskAiVisible] = useState(false);
+
+  // takePictureAsync fails if it runs before the camera stream has started
+  // (common on web, and right after switching cameras or coming back from a
+  // result). The shutter stays disabled until CameraView reports ready.
+  const [cameraReady, setCameraReady] = useState(false);
+  const [capturing, setCapturing] = useState(false);
 
   // Set when arriving here via an orchid's "Scan this orchid now" button, so
   // Save attaches to that existing orchid instead of registering a new one.
@@ -112,7 +133,15 @@ export default function ScanScreen() {
     return unsubscribe;
   }, [savedScanId]);
 
+  // CameraView unmounts while processing or showing a result, so it has to
+  // report ready again once it's back on screen.
+  const showingCamera = !loading && !(result && capturedImage);
+  useEffect(() => {
+    if (!showingCamera) setCameraReady(false);
+  }, [showingCamera]);
+
   const resetAll = () => {
+    scanRecordPromiseRef.current = null;
     setResult(null);
     setDetections([]);
     setLoading(false);
@@ -124,16 +153,32 @@ export default function ScanScreen() {
   };
 
   const takePhoto = async () => {
-    if (!cameraRef.current) return;
+    if (!cameraRef.current || capturing) return;
+    if (!cameraReady) {
+      showAlert('Camera starting', 'Give the camera a moment to start, then try again.');
+      return;
+    }
+    setCapturing(true);
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.8 });
+      if (!photo?.uri) throw new Error('The camera returned no image.');
       resetAll();
       setCapturedImage(photo.uri);
       runScan(photo.uri, 'Scanned');
     } catch (e) {
       logError('scan.camera', e);
-      Alert.alert('Camera error', 'The photo could not be captured. Try again.');
+      showAlert(
+        'Camera error',
+        `The photo could not be captured. Try again, or use Upload image instead.${e?.message ? `\n\n(${e.message})` : ''}`,
+      );
+    } finally {
+      setCapturing(false);
     }
+  };
+
+  const toggleFacing = () => {
+    setCameraReady(false);
+    setFacing((current) => (current === 'back' ? 'front' : 'back'));
   };
 
   const pickFromGallery = async () => {
@@ -174,7 +219,7 @@ export default function ScanScreen() {
       }
     } catch (e) {
       logError('scan.predict', e, { source });
-      Alert.alert('Scan failed', e?.message || 'The image could not be analyzed. Try again.');
+      showAlert('Scan failed', e?.message || 'The image could not be analyzed. Try again.');
       setCapturedImage(null);
     } finally {
       setLoading(false);
@@ -197,6 +242,32 @@ export default function ScanScreen() {
   const backToCamera = () => {
     resetAll();
     setCapturedImage(null);
+  };
+
+  // Runs after the user answers Yes to "Ask AI about your orchid?": opens
+  // the OrchAi tab, which starts a brand-new conversation and sends the
+  // question right away (autoSend). Saying Yes is the user's go-ahead to
+  // spend one of their daily OrchAi messages on it.
+  // `nonce` makes OrchAi pick it up again if the same result is asked twice.
+  const askOrchAi = () => {
+    setAskAiVisible(false);
+    if (!result?.top) return;
+    const label = result.top.label;
+    const healthy = isHealthyLabel(label);
+    const entry = byLabel[String(label).trim().toLowerCase().replace(/[\s-]+/g, '_')];
+    const conditionName = healthy ? 'Healthy' : entry?.name || humanizeLabel(label);
+    const confidencePct = Math.round(result.top.score * 1000) / 10;
+
+    navigation.navigate(ORCHAI_ROUTE, {
+      scanTopic: {
+        conditionName,
+        confidencePct,
+        question: buildOrchAiQuestion(conditionName, healthy, confidencePct, result.isConfident),
+        autoSend: true,
+        newChat: true,
+        nonce: Date.now(),
+      },
+    });
   };
 
   // After a successful save: clear the result so the Scan tab is back on
@@ -225,16 +296,23 @@ export default function ScanScreen() {
   };
 
   // Uploads the photo and creates the single History record for this
-  // result, already named after the orchid it is being saved to.
-  const createRecordFor = (name) =>
-    addScanRecord({
+  // result, already named after the orchid it is being saved to. The
+  // promise is also kept in scanRecordPromiseRef so a report sent after
+  // saving carries the uploaded photo. Web-preview results (random, see
+  // predictionService) are tagged isPreview so admin stats ignore them.
+  const createRecordFor = (name) => {
+    const promise = addScanRecord({
       name,
       label: result.top.label,
       confidence: result.top.score,
       imageUri: capturedImage,
       source: scanSource,
       detections,
+      isPreview: !!result.isMock,
     });
+    scanRecordPromiseRef.current = promise;
+    return promise;
+  };
 
   const handleSaveOrchid = async ({ nickname, speciesName }) => {
     if (savingOrchid || savedTo) return;
@@ -318,16 +396,27 @@ export default function ScanScreen() {
     return (
       <View style={styles.resultContainer}>
         <ScrollView
-          contentContainerStyle={{ paddingBottom: 32 }}
+          contentContainerStyle={{ paddingBottom: 104 }}
           showsVerticalScrollIndicator={false}
         >
           <TouchableOpacity style={styles.backButton} onPress={backToCamera}>
             <Ionicons name="chevron-back" size={22} color="#1b3a1e" />
           </TouchableOpacity>
 
+          {result.isMock && (
+            <View style={styles.mockBanner}>
+              <Ionicons name="warning-outline" size={16} color="#8a5a00" />
+              <Text style={styles.mockBannerText}>
+                Web preview: this result is random. The real model only runs in the Android/iOS
+                app. You can still save it to test the flow — preview scans stay in your history
+                but are left out of the admin statistics.
+              </Text>
+            </View>
+          )}
+
           <View style={styles.imageWrap}>
             <TouchableOpacity activeOpacity={0.9} onPress={() => setZoomVisible(true)}>
-              <Image source={{ uri: capturedImage }} style={styles.resultImage} />
+              <Image source={{ uri: capturedImage }} style={styles.resultImage} resizeMode="cover" />
               <DetectionOverlay imageUri={capturedImage} detections={detections} />
             </TouchableOpacity>
             <TouchableOpacity style={styles.capturePill} onPress={backToCamera}>
@@ -355,30 +444,67 @@ export default function ScanScreen() {
           {/* Lets the user flag a result they think is wrong. The report
               carries the scan's photo, label and confidence, and shows up
               in the admin Reports tab as a misclassification report. */}
+          {/* "Report this result": opens the report form with preset reasons.
+              The report carries the result's label and confidence (and the
+              photo, once this scan has been saved) and shows up in the admin
+              Reports tab as a misclassification report. */}
           <ReportIssueButton
             type="wrong_result"
+            variant="subtle"
+            label="Report this result"
             result={result}
             getScanRecord={() => scanRecordPromiseRef.current}
             style={styles.reportButton}
           />
-          <TouchableOpacity style={styles.reportLink} onPress={() => setReportVisible(true)}>
-            <Ionicons name="flag-outline" size={14} color="#8a8a8a" />
-            <Text style={styles.reportLinkText}>Report this result</Text>
-          </TouchableOpacity>
         </ScrollView>
+
+        {/* Floating OrchAi button: asks "Ask AI about your orchid?" first,
+            then opens a new OrchAi conversation about this result. Extra
+            bottom padding on the ScrollView above keeps it from covering
+            the last card. */}
+        <TouchableOpacity
+          style={styles.orchAiFab}
+          onPress={() => setAskAiVisible(true)}
+          activeOpacity={0.85}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+          accessibilityRole="button"
+          accessibilityLabel="Ask OrchAi about this result"
+        >
+          <MaterialCommunityIcons name="robot-outline" size={28} color="#fff" />
+        </TouchableOpacity>
+
+        {/* ------------- Ask AI confirmation ------------- */}
+        <Modal
+          transparent
+          visible={askAiVisible}
+          animationType="fade"
+          onRequestClose={() => setAskAiVisible(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalBox}>
+              <Text style={styles.modalTitle}>Ask AI about your orchid?</Text>
+              <Text style={styles.modalBody}>
+                OrchAi will start a new conversation about this result and answer right away.
+              </Text>
+
+              <View style={styles.modalActions}>
+                <TouchableOpacity style={styles.modalBtn} onPress={() => setAskAiVisible(false)}>
+                  <Text style={styles.modalBtnText}>No</Text>
+                </TouchableOpacity>
+                <View style={styles.modalDivider} />
+                <TouchableOpacity style={styles.modalBtn} onPress={askOrchAi}>
+                  <Text style={[styles.modalBtnText, styles.modalBtnPrimary]}>Yes</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
 
         <RegisterOrchidModal
           visible={saveModalVisible}
           defaultSpecies={TARGET_SPECIES}
           onClose={() => setSaveModalVisible(false)}
           onSubmit={handleSaveOrchid}
-        />
-
-        <ReportIssueModal
-          visible={reportVisible}
-          onClose={() => setReportVisible(false)}
-          defaultType="wrong_diagnosis"
-          scan={{ label: result.top.label, confidence: result.top.score }}
         />
 
         <ImageZoomModal
@@ -401,6 +527,11 @@ export default function ScanScreen() {
         ref={cameraRef}
         facing={facing}
         enableTorch={flashOn}
+        onCameraReady={() => setCameraReady(true)}
+        onMountError={(e) => {
+          logError('scan.cameraMount', e);
+          showAlert('Camera unavailable', e?.message || 'The camera could not start. You can still upload an image.');
+        }}
       />
 
       <View style={styles.header}>
@@ -437,7 +568,7 @@ export default function ScanScreen() {
           <View style={[styles.corner, styles.cornerBL]} />
           <View style={[styles.corner, styles.cornerBR]} />
         </View>
-        <Text style={styles.holdStillText}>Hold still</Text>
+        <Text style={styles.holdStillText}>{cameraReady ? 'Hold still' : 'Starting camera…'}</Text>
       </View>
 
       <Text style={styles.instructionText}>
@@ -450,14 +581,15 @@ export default function ScanScreen() {
           <Text style={styles.sideButtonLabel}>Upload image</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.captureButton} onPress={takePhoto}>
-          <View style={styles.captureInner} />
+        <TouchableOpacity
+          style={[styles.captureButton, (!cameraReady || capturing) && styles.captureButtonDisabled]}
+          onPress={takePhoto}
+          disabled={!cameraReady || capturing}
+        >
+          {capturing ? <ActivityIndicator color="#1b3a1e" /> : <View style={styles.captureInner} />}
         </TouchableOpacity>
 
-        <TouchableOpacity
-          style={styles.sideButton}
-          onPress={() => setFacing(facing === 'back' ? 'front' : 'back')}
-        >
+        <TouchableOpacity style={styles.sideButton} onPress={toggleFacing}>
           <Ionicons name="camera-reverse-outline" size={26} color="#fff" />
         </TouchableOpacity>
       </View>
@@ -581,6 +713,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  captureButtonDisabled: { opacity: 0.5 },
   captureInner: { width: 60, height: 60, borderRadius: 30, backgroundColor: '#fff' },
 
   placeholderText: {
@@ -617,7 +750,7 @@ const styles = StyleSheet.create({
   // the pills used to overlap and cover that caption before this offset
   // was pushed down.
   imageWrap: { marginHorizontal: 16, marginBottom: 56 },
-  resultImage: { width: '100%', height: 220, borderRadius: 14, resizeMode: 'cover' },
+  resultImage: { width: '100%', height: 220, borderRadius: 14 },
   capturePill: {
     position: 'absolute',
     left: -4,
@@ -643,6 +776,34 @@ const styles = StyleSheet.create({
   },
   savePillText: { color: '#fff', fontSize: 13, fontWeight: '600', marginLeft: 6 },
   reportButton: { marginTop: 8 },
+  // Round icon-only chat button, same green as the Save pill.
+  orchAiFab: {
+    position: 'absolute',
+    right: 16,
+    bottom: 20,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#4CAF50',
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 5,
+  },
+  mockBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginHorizontal: 16,
+    marginBottom: 12,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#fff4e0',
+  },
+  mockBannerText: { flex: 1, color: '#8a5a00', fontSize: 12, lineHeight: 17, fontWeight: '600' },
 
   // Modal
   modalBackdrop: {
@@ -681,4 +842,5 @@ const styles = StyleSheet.create({
   modalDivider: { width: StyleSheet.hairlineWidth, backgroundColor: '#444' },
   modalBtn: { flex: 1, paddingVertical: 13, alignItems: 'center' },
   modalBtnText: { color: '#fff', fontSize: 14 },
+  modalBtnPrimary: { color: '#8bc34a', fontWeight: '700' },
 });
