@@ -1,9 +1,4 @@
-<<<<<<< HEAD
 import React, { useEffect, useState } from 'react';
-=======
-import React from 'react';
-import { useTheme } from '../context/ThemeContext';
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
 import AdminDashboardScreen from '../screens/Admin/AdminDashboardScreen';
@@ -26,7 +21,6 @@ const Tab = createBottomTabNavigator();
 // Monitor, and Reports. Each screen builds its own AdminHeader, so tab
 // headers stay hidden here.
 export default function AdminNavigator() {
-<<<<<<< HEAD
   // Live count of reports still needing attention (open + reviewing),
   // shown as the red number on the Reports tab.
   const [openReports, setOpenReports] = useState(0);
@@ -35,23 +29,12 @@ export default function AdminNavigator() {
     const unsubscribe = reportService.subscribeToOpenReportCount(setOpenReports, () => {});
     return unsubscribe;
   }, []);
-=======
-  // Theme colors, so the active tab uses the same green as the user-side
-  // tab bar (and follows light/dark mode).
-  const { colors } = useTheme();
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
 
   return (
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
-<<<<<<< HEAD
         // Six tabs is tight on narrow phones — shrink the label and let it
-=======
-        tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: colors.textSecondary,
-        // Five tabs is tight on narrow phones — shrink the label and let it
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
         // stay on one line rather than wrapping or truncating mid-word.
         tabBarLabelStyle: { fontSize: 10 },
         tabBarAllowFontScaling: false,

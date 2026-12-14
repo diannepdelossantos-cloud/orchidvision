@@ -24,32 +24,144 @@ import { supabase } from '../supabase/supabaseClient';
 // Screens/context call these instead of touching the SDK directly, so the
 // UI layer never has to know about Firebase-specific error shapes or paths.
 
+// ---------------------------------------------------------------------------
+// Registered-account gate
+//
+// Only accounts with a users/{uid} profile document may use the app. A
+// Firebase Auth account without one (deleted from the admin Users screen,
+// created by hand in the console, etc.) is signed straight back out.
+//
+// signUp and Google sign-in create the Auth account BEFORE they write the
+// profile doc, and Firebase fires onAuthStateChanged in between. While one
+// of those is running, `profileBeingCreated` tells the gate to wait instead
+// of signing the brand-new user out.
+// ---------------------------------------------------------------------------
+
+let profileBeingCreated = false;
+
+// Lets ProfileContext tell "profile not written yet" (mid-registration)
+// apart from "profile deleted".
+export function isProfileBeingCreated() {
+  return profileBeingCreated;
+}
+
+// An unregistered account gets the exact same error as a wrong password,
+// so the sign-in screen can't be used to find out which emails have
+// accounts (or had them before being deleted).
+export const NOT_REGISTERED_CODE = 'auth/invalid-credential';
+
+function notRegisteredError() {
+  const error = new Error('Incorrect email or password.');
+  error.code = NOT_REGISTERED_CODE;
+  return error;
+}
+
+async function hasProfileDocument(uid) {
+  const snapshot = await getDoc(doc(db, 'users', uid));
+  return snapshot.exists();
+}
+
+// Signs the user out and throws if they have no profile document.
+export async function assertRegisteredAccount(user) {
+  if (await hasProfileDocument(user.uid)) return;
+  // The screen shows a generic message on purpose; log the real reason so
+  // it can still be debugged from the console.
+  console.warn('[authService] sign-in blocked: no users/{uid} profile document', { uid: user.uid });
+  await signOut(auth);
+  throw notRegisteredError();
+}
+
+// Wraps onAuthStateChanged so a restored session (app reopened while still
+// signed in) goes through the same gate as a fresh sign-in. The callback
+// only ever receives a user who has a profile document, or null.
 export function subscribeToAuthChanges(callback) {
-  return onAuthStateChanged(auth, callback);
+  let latestCheck = 0;
+
+  return onAuthStateChanged(auth, async (user) => {
+    const check = ++latestCheck;
+
+    if (!user || profileBeingCreated) {
+      callback(user);
+      return;
+    }
+
+    try {
+      const registered = await hasProfileDocument(user.uid);
+      if (check !== latestCheck) return; // a newer auth change superseded this one
+      if (!registered) {
+        console.warn('[authService] session ended: no users/{uid} profile document', { uid: user.uid });
+        await signOut(auth); // fires this listener again with null
+        return;
+      }
+    } catch (error) {
+      // Offline or rules error: don't lock the user out over a failed read.
+      // ProfileContext surfaces the error on the Profile screen instead.
+      console.warn('[authService] registration check failed', { code: error?.code, message: error?.message });
+      if (check !== latestCheck) return;
+    }
+
+    callback(user);
+  });
 }
 
 export async function signIn(email, password) {
   const credential = await signInWithEmailAndPassword(auth, email, password);
+  await assertRegisteredAccount(credential.user);
   return credential.user;
 }
 
 // Creates the Firebase Auth account, sets the display name, and writes the
 // matching Firestore profile document (users/{uid}) per the storyboard's
 // Create Account fields: Full Name, Email, Station/Location.
-export async function signUp({ fullName, email, location, password }) {
-  const credential = await createUserWithEmailAndPassword(auth, email, password);
-  const { user } = credential;
+// An account deleted from the admin Users screen only loses its Firestore
+// profile: the Firebase Auth account stays, because deleting another user's
+// Auth account needs the Admin SDK (not available on the Spark plan). So
+// registering again with that email hits auth/email-already-in-use.
+//
+// If the person proves they own it (the password matches) and it has no
+// profile document, let them take it back and write a fresh profile.
+// Otherwise rethrow the original error: a wrong password, or an account
+// that is still registered, stays "already exists". Someone who forgot the
+// old password can use Forgot Password first, then register again.
+async function reclaimUnregisteredAccount(email, password, originalError) {
+  let user;
+  try {
+    ({ user } = await signInWithEmailAndPassword(auth, email, password));
+  } catch {
+    throw originalError;
+  }
 
-  await updateProfile(user, { displayName: fullName });
-  await setDoc(doc(db, 'users', user.uid), {
-    uid: user.uid,
-    fullName,
-    email,
-    location,
-    createdAt: serverTimestamp(),
-  });
-
+  if (await hasProfileDocument(user.uid)) {
+    await signOut(auth);
+    throw originalError;
+  }
   return user;
+}
+
+export async function signUp({ fullName, email, location, password }) {
+  profileBeingCreated = true;
+  try {
+    let user;
+    try {
+      ({ user } = await createUserWithEmailAndPassword(auth, email, password));
+    } catch (error) {
+      if (error?.code !== 'auth/email-already-in-use') throw error;
+      user = await reclaimUnregisteredAccount(email, password, error);
+    }
+
+    await updateProfile(user, { displayName: fullName });
+    await setDoc(doc(db, 'users', user.uid), {
+      uid: user.uid,
+      fullName,
+      email,
+      location,
+      createdAt: serverTimestamp(),
+    });
+
+    return user;
+  } finally {
+    profileBeingCreated = false;
+  }
 }
 
 // Google sign-in can create a first-time user, so make sure their
@@ -68,11 +180,18 @@ export async function ensureUserDocument(user) {
   });
 }
 
+// A first Google sign-in counts as registering: it creates the profile
+// document, so the account passes the registered-account gate.
 export async function signInWithGoogleIdToken(idToken) {
-  const credential = GoogleAuthProvider.credential(idToken);
-  const result = await signInWithCredential(auth, credential);
-  await ensureUserDocument(result.user);
-  return result.user;
+  profileBeingCreated = true;
+  try {
+    const credential = GoogleAuthProvider.credential(idToken);
+    const result = await signInWithCredential(auth, credential);
+    await ensureUserDocument(result.user);
+    return result.user;
+  } finally {
+    profileBeingCreated = false;
+  }
 }
 
 export async function requestPasswordReset(email, actionCodeSettings) {
@@ -107,10 +226,19 @@ export async function setTwoFactorEnabled(uid, enabled) {
 
 // Real-time subscription to the signed-in user's Firestore profile document,
 // used by ProfileContext so edits (from any device/tab) reflect immediately.
-export function subscribeToUserDocument(uid, callback) {
-  return onSnapshot(doc(db, 'users', uid), (snapshot) => {
-    callback(snapshot.exists() ? snapshot.data() : null);
-  });
+// `callback` gets null if the document doesn't exist; `onError` gets
+// listener failures (permission-denied, etc.) so the UI doesn't hang.
+export function subscribeToUserDocument(uid, callback, onError) {
+  return onSnapshot(
+    doc(db, 'users', uid),
+    (snapshot) => {
+      callback(snapshot.exists() ? snapshot.data() : null);
+    },
+    (error) => {
+      console.error('[authService] subscribeToUserDocument failed', { code: error?.code, message: error?.message });
+      onError?.(error);
+    },
+  );
 }
 
 // Updates the editable Profile fields. `stationId` wasn't collected at

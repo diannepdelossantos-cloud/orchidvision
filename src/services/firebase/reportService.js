@@ -11,36 +11,33 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebaseConfig';
 
-<<<<<<< HEAD
 // User-reported issues and flagged content.
 //
 // Every report lives in a top-level reports/{reportId} collection:
-//   type          'wrong_result' (a scan the user thinks was misclassified)
-//                 or 'app_problem' (a general bug / account / content issue)
-//   reason        one of the preset reasons picked in ReportIssueModal
-//   details       optional free text from the user
-//   status        'open' -> 'reviewing' -> 'resolved' | 'dismissed'
-//   reporter*     who sent it
-//   scan*         snapshot of the flagged scan (only for wrong_result), copied
-//                 in at report time so the report still makes sense even if
-//                 the scan is later deleted
-//   adminNote     what the admin did about it
+//   type            see REPORT_TYPES
+//   reason          one of the preset reasons picked in ReportIssueModal
+//   details         optional free text from the user (`message` mirrors it
+//                   for screens that read that field)
+//   status          'open' -> 'in_review' -> 'resolved' | 'dismissed'
+//   reporter*       who sent it
+//   reportedUserId  whose content is being flagged (the scan owner; the
+//                   reporter themselves for their own scan or an app problem)
+//   scan*           snapshot of the flagged scan, copied in at report time so
+//                   the report still makes sense even if the scan is deleted
+//   adminNote       what the admin did about it
 //
-// Users can only create reports for themselves; only admins can read all
-// reports and change their status (see firestore.rules).
+// The Firestore rules require a new report to be filed by the caller for
+// themselves (reporterId == auth.uid), start as 'open' and carry an empty
+// adminNote; only admins can read every report, change its status or
+// delete it.
 
+// Both branches' type keys are kept so every existing caller still works.
 export const REPORT_TYPES = {
   wrong_result: 'Wrong result',
+  wrong_diagnosis: 'Wrong diagnosis',
+  inappropriate_image: 'Inappropriate image',
   app_problem: 'App problem',
-};
-
-export const REPORT_STATUSES = ['open', 'reviewing', 'resolved', 'dismissed'];
-
-export const REPORT_STATUS_LABELS = {
-  open: 'Open',
-  reviewing: 'Reviewing',
-  resolved: 'Resolved',
-  dismissed: 'Dismissed',
+  other: 'Other',
 };
 
 export const REPORT_REASONS = {
@@ -58,12 +55,8 @@ export const REPORT_REASONS = {
     'Account or sign-in problem',
     'Other',
   ],
-=======
-// User-reported issues / flagged content, in the top-level reports/{id}
-// collection. The Firestore rules require a new report to be filed by the
-// caller for themselves (reporterId == auth.uid), start as 'open' and carry
-// an empty adminNote; only admins can read every report, change its status
-// or delete it.
+};
+REPORT_REASONS.wrong_diagnosis = REPORT_REASONS.wrong_result;
 
 export const REPORT_STATUSES = ['open', 'in_review', 'resolved', 'dismissed'];
 
@@ -74,87 +67,72 @@ export const REPORT_STATUS_META = {
   dismissed: { label: 'Dismissed', tone: 'inactive' },
 };
 
-export const REPORT_TYPES = {
-  wrong_diagnosis: 'Wrong diagnosis',
-  inappropriate_image: 'Inappropriate image',
-  app_problem: 'App problem',
-  other: 'Other',
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
-};
+// Plain label map for screens that only need the text.
+export const REPORT_STATUS_LABELS = Object.fromEntries(
+  Object.entries(REPORT_STATUS_META).map(([key, meta]) => [key, meta.label]),
+);
+
+// The other branch called the middle status 'reviewing'. Map it so any
+// caller or old document using that name still works.
+function normalizeStatus(status) {
+  return status === 'reviewing' ? 'in_review' : status;
+}
 
 function reportsCollection() {
   return collection(db, 'reports');
 }
 
-<<<<<<< HEAD
-// `user` is the Firebase Auth user from useAuth(). `scan` is optional and
-// only used for wrong_result reports:
-//   { id, label, confidence, imageUrl, ownerId }
-export async function createReport(user, { type, reason, details, scan }) {
-  if (!user) throw new Error('You need to be signed in to send a report.');
+// Called by a signed-in user. `reporter` is the Firebase Auth user from
+// useAuth(). `scan` is optional: { id, label, confidence, imageUrl, ownerId }.
+// Accepts either { reason, details } or { message } so both versions of
+// ReportIssueModal work.
+export async function createReport(
+  reporter,
+  { type, reason = '', details, message, scan = null, reportedUserId = null },
+) {
+  if (!reporter) throw new Error('You need to be signed in to send a report.');
   if (!REPORT_TYPES[type]) throw new Error('Unknown report type.');
-  if (!reason) throw new Error('Pick a reason for the report.');
+  if (REPORT_REASONS[type] && !reason) throw new Error('Pick a reason for the report.');
+
+  const text = (details ?? message ?? '').trim();
 
   const ref = await addDoc(reportsCollection(), {
     type,
     reason,
-    details: (details || '').trim(),
+    details: text,
+    message: text,
     status: 'open',
-    reporterId: user.uid,
-    reporterEmail: user.email || '',
-    reporterName: user.displayName || '',
-=======
-// Called by a signed-in user. `scan` is optional: when the report is about
-// a scan result, a snapshot of it is stored so the admin sees what the user
-// saw even if the scan is later deleted.
-export async function createReport(
-  reporter,
-  { type, message, scan = null, reportedUserId = null },
-) {
-  const ref = await addDoc(reportsCollection(), {
     reporterId: reporter.uid,
     reporterName: reporter.displayName || reporter.email || '',
     reporterEmail: reporter.email || '',
-    type,
-    message: message || '',
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
+    reportedUserId: reportedUserId || scan?.ownerId || reporter.uid,
     scanId: scan?.id || null,
     scanLabel: scan?.label || null,
     scanConfidence: typeof scan?.confidence === 'number' ? scan.confidence : null,
     scanImageUrl: scan?.imageUrl || null,
-<<<<<<< HEAD
-    scanOwnerId: scan?.ownerId || (scan ? user.uid : null),
+    scanOwnerId: scan ? scan.ownerId || reporter.uid : null,
     adminNote: '',
     reviewedBy: null,
-=======
-    // Whose content is being flagged (the scan owner). For a user reporting
-    // their own scan result this is the reporter.
-    reportedUserId: reportedUserId || reporter.uid,
-    status: 'open',
-    adminNote: '',
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
+    resolvedAt: null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
   return ref.id;
 }
 
-<<<<<<< HEAD
-// Admin: live list of every report, newest first.
-export function subscribeToAllReports(callback, onError) {
-  const reportsQuery = query(reportsCollection(), orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    reportsQuery,
-    (snapshot) => {
-      callback(snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
-    },
-=======
-// Admin only (rules enforce it). Newest first.
+// Admin only (rules enforce it). Live list of every report, newest first.
+// Old documents with status 'reviewing' come back as 'in_review'.
 export function subscribeToAllReports(callback, onError) {
   return onSnapshot(
     query(reportsCollection(), orderBy('createdAt', 'desc')),
-    (snapshot) => callback(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
+    (snapshot) => {
+      callback(
+        snapshot.docs.map((d) => {
+          const data = d.data();
+          return { id: d.id, ...data, status: normalizeStatus(data.status) };
+        }),
+      );
+    },
     (error) => {
       console.error('[reportService] subscribeToAllReports failed', { code: error?.code, message: error?.message });
       onError?.(error);
@@ -162,43 +140,37 @@ export function subscribeToAllReports(callback, onError) {
   );
 }
 
-<<<<<<< HEAD
-// Admin: live count of reports still waiting on someone (open + reviewing).
+// Admin: live count of reports still waiting on someone (open + in review).
 // Drives the red number on the Reports tab.
 export function subscribeToOpenReportCount(callback, onError) {
   return subscribeToAllReports(
-    (reports) => callback(reports.filter((r) => r.status === 'open' || r.status === 'reviewing').length),
+    (reports) => callback(reports.filter((r) => r.status === 'open' || r.status === 'in_review').length),
     onError,
   );
 }
 
-// Admin: move a report through its workflow and record what was done.
+// Admin: change status and/or note. Only the fields passed are written.
+export async function updateReport(reportId, { status, adminNote, adminUid } = {}) {
+  const patch = { updatedAt: serverTimestamp() };
+
+  if (status) {
+    const next = normalizeStatus(status);
+    if (!REPORT_STATUSES.includes(next)) throw new Error('Unknown report status.');
+    patch.status = next;
+    patch.resolvedAt = next === 'resolved' || next === 'dismissed' ? serverTimestamp() : null;
+  }
+  if (typeof adminNote === 'string') patch.adminNote = adminNote.trim();
+  if (adminUid) patch.reviewedBy = adminUid;
+
+  await updateDoc(doc(db, 'reports', reportId), patch);
+}
+
+// Older name used by the other branch's admin screen.
 export async function updateReportStatus(reportId, { status, adminNote, adminUid }) {
-  if (!REPORT_STATUSES.includes(status)) throw new Error('Unknown report status.');
-  await updateDoc(doc(db, 'reports', reportId), {
-    status,
-    adminNote: (adminNote || '').trim(),
-    reviewedBy: adminUid || null,
-    updatedAt: serverTimestamp(),
-  });
+  await updateReport(reportId, { status, adminNote, adminUid });
 }
 
 // Admin: remove a report entirely (e.g. spam or a test entry).
 export async function deleteReport(reportId) {
   await deleteDoc(doc(db, 'reports', reportId));
 }
-=======
-export async function updateReport(reportId, { status, adminNote }) {
-  const patch = { updatedAt: serverTimestamp() };
-  if (status) {
-    patch.status = status;
-    patch.resolvedAt = status === 'resolved' || status === 'dismissed' ? serverTimestamp() : null;
-  }
-  if (typeof adminNote === 'string') patch.adminNote = adminNote;
-  await updateDoc(doc(db, 'reports', reportId), patch);
-}
-
-export async function deleteReport(reportId) {
-  await deleteDoc(doc(db, 'reports', reportId));
-}
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a

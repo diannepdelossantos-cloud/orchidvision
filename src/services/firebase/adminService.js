@@ -41,38 +41,38 @@ export async function updateUserRole(uid, role) {
   await updateDoc(doc(db, 'users', uid), { role });
 }
 
-<<<<<<< HEAD
-// Activate / deactivate an account. A deactivated user is signed out the
-// moment this write lands (AuthContext listens to their profile doc) and
-// is blocked from signing back in. Firestore rules stop a deactivated user
-// from creating scans/orchids and from flipping this flag back themselves.
+// Admin-set account status: 'active' | 'inactive' | 'deactivated'.
+// `accountStatus` is what the Users screen shows. `disabled` mirrors it for
+// the Firestore rules, which block a deactivated account (disabled: true)
+// from creating scans, orchids or reports. A deactivated user is signed out
+// the moment this write lands (AuthContext listens to their profile doc) and
+// is blocked from signing back in.
 //
 // This uses a `disabled` flag on the profile instead of Firebase Auth's own
 // disable switch because that one needs the Admin SDK (a backend / Cloud
 // Function), which the free Spark plan doesn't run.
-export async function setUserDisabled(uid, disabled) {
-  await updateDoc(doc(db, 'users', uid), {
-    disabled,
-    disabledAt: disabled ? serverTimestamp() : null,
-=======
-// Admin-set account status: 'active' | 'inactive' | 'deactivated'.
-// `accountStatus` is what the Users screen shows. `disabled` mirrors it for
-// the Firestore rules, which block a deactivated account (disabled: true)
-// from creating scans, orchids or reports.
 export async function setUserStatus(uid, status) {
+  const deactivated = status === 'deactivated';
   await updateDoc(doc(db, 'users', uid), {
     accountStatus: status,
-    disabled: status === 'deactivated',
+    disabled: deactivated,
+    disabledAt: deactivated ? serverTimestamp() : null,
     statusUpdatedAt: serverTimestamp(),
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
   });
+}
+
+// Kept for older callers. Routes through setUserStatus so `disabled` and
+// `accountStatus` can never disagree.
+export async function setUserDisabled(uid, disabled) {
+  await setUserStatus(uid, disabled ? 'deactivated' : 'active');
 }
 
 // NOTE: this only removes the Firestore profile document, not the
 // underlying Firebase Auth account. Deleting the Auth account itself
 // requires the Admin SDK (a backend/Cloud Function) since client apps
 // can't delete other users' auth accounts directly. To stop someone from
-// using the app, prefer setUserDisabled — it actually blocks sign-in.
+// using the app, prefer setUserStatus(uid, 'deactivated') — it actually
+// blocks sign-in.
 export async function deleteUserProfile(uid) {
   await deleteDoc(doc(db, 'users', uid));
 }
@@ -112,8 +112,13 @@ export async function deleteScan(scanId, userId) {
     return;
   }
 
+  // supabase-js reports storage failures in the returned `error`, not by
+  // throwing, so check both.
   try {
-    await supabase.storage.from('scans').remove([`${userId}/${scanId}.jpg`]);
+    const { error } = await supabase.storage.from('scans').remove([`${userId}/${scanId}.jpg`]);
+    if (error) {
+      console.warn('[adminService] scan image cleanup failed', { scanId, message: error.message });
+    }
   } catch (error) {
     console.warn('[adminService] scan image cleanup failed', { scanId, message: error?.message });
   }
@@ -129,6 +134,7 @@ export async function addUserPlaceholder({ fullName, email, role = 'user' }) {
     fullName,
     email,
     role,
+    accountStatus: 'active',
     disabled: false,
     createdAt: serverTimestamp(),
   });

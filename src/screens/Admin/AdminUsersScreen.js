@@ -27,7 +27,7 @@ const STATUS_ORDER = ['active', 'inactive', 'deactivated'];
 const STATUS_META = {
   active: { label: 'Active', tone: 'active', hint: 'Can use the app normally' },
   inactive: { label: 'Inactive', tone: 'inactive', hint: 'Marked inactive; can still sign in and scan' },
-  deactivated: { label: 'Deactivated', tone: 'severe', hint: 'Blocked from scanning and saving orchids' },
+  deactivated: { label: 'Deactivated', tone: 'severe', hint: 'Signed out and blocked from signing in' },
 };
 
 // Users tab of the Admin Control Center. Live-subscribes to both `users` and
@@ -121,7 +121,7 @@ export default function AdminUsersScreen() {
     }
     showAlert(
       'Delete this user?',
-      `This removes ${item.fullName || item.email}'s profile data. This can't be undone.`,
+      `This removes ${item.fullName || item.email}'s profile data and can't be undone. They can still register again with the same email — to keep them out, deactivate the account instead.`,
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => adminService.deleteUserProfile(item.id) },
@@ -213,13 +213,6 @@ export default function AdminUsersScreen() {
         ? `Joined ${joinedLabel}`
         : 'No activity yet';
 
-    // "Deactivated" (admin action, actually blocks the account) takes
-    // priority over Active/Inactive (recent scan activity only).
-    const statusBadge = item.disabled
-      ? { label: 'Deactivated', tone: 'error' }
-      : active
-        ? { label: 'Active', tone: 'active' }
-        : { label: 'Inactive', tone: 'inactive' };
     const isSelf = item.id === currentUser?.uid;
 
     return (
@@ -243,9 +236,6 @@ export default function AdminUsersScreen() {
             <Text style={[styles.userEmail, { color: colors.textSecondary }]}>{item.email}</Text>
           </View>
           <View style={styles.badgeStack}>
-<<<<<<< HEAD
-            <Badge label={statusBadge.label} tone={statusBadge.tone} />
-=======
             <TouchableOpacity
               onPress={() => openStatusPicker(item, status)}
               style={styles.statusTouch}
@@ -256,7 +246,6 @@ export default function AdminUsersScreen() {
               <Badge label={STATUS_META[status].label} tone={STATUS_META[status].tone} />
               <Ionicons name="chevron-down" size={12} color={colors.textSecondary} style={styles.statusIcon} />
             </TouchableOpacity>
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
             <Badge label={role === 'admin' ? 'Admin' : 'User'} tone={role} style={styles.badgeGap} />
           </View>
         </View>

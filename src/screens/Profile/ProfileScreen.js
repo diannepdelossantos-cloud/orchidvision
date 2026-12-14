@@ -37,7 +37,7 @@ const TABS = [
 export default function ProfileScreen({ navigation }) {
   const { colors } = useTheme();
   const { user, signOutUser } = useAuth();
-  const { profile, loading, updateProfile, uploadAvatar } = useProfile();
+  const { profile, loading, error, updateProfile, uploadAvatar } = useProfile();
 
   const [fullName, setFullName] = useState('');
   const [location, setLocation] = useState('');
@@ -106,10 +106,35 @@ export default function ProfileScreen({ navigation }) {
     ]);
   };
 
-  if (loading || !profile) {
+  // !profile only lasts a moment before a signed-out user leaves this screen.
+  if (loading || (!profile && !error)) {
     return (
       <SafeAreaView style={[styles.container, styles.centered, { backgroundColor: colors.background }]}>
         <ActivityIndicator size="large" color={colors.primary} />
+      </SafeAreaView>
+    );
+  }
+
+  // Listener failed (offline, rules). Show why instead of spinning forever,
+  // and keep Sign Out reachable.
+  if (error) {
+    return (
+      <SafeAreaView style={[styles.container, styles.centered, { backgroundColor: colors.background }]}>
+        <Ionicons name="alert-circle-outline" size={40} color={colors.textSecondary} />
+        <Text style={[styles.name, styles.stateTitle, { color: colors.textPrimary }]}>
+          Couldn't load your profile
+        </Text>
+        <Text style={[styles.subtitle, styles.stateText, { color: colors.textSecondary }]}>
+          {`${error.code || error.message || 'Unknown error'}. Check your connection and try again.`}
+        </Text>
+        <DangerButton
+          title="Sign Out"
+          icon="log-out-outline"
+          variant="outline"
+          onPress={signOutUser}
+          colors={colors}
+          style={styles.stateButton}
+        />
       </SafeAreaView>
     );
   }
@@ -252,6 +277,18 @@ const styles = StyleSheet.create({
   centered: {
     alignItems: 'center',
     justifyContent: 'center',
+    padding: SPACING.xl,
+  },
+  stateTitle: {
+    marginTop: SPACING.md,
+    textAlign: 'center',
+  },
+  stateText: {
+    marginTop: SPACING.xs,
+    textAlign: 'center',
+  },
+  stateButton: {
+    alignSelf: 'stretch',
   },
   scroll: {
     padding: SPACING.xl,

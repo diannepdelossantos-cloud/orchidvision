@@ -22,14 +22,11 @@ import { detectDiseaseRegions } from '../../services/detectionService';
 import ScanResultCard from '../../components/ScanResultCard';
 import DetectionOverlay from '../../components/DetectionOverlay';
 import ImageZoomModal from '../../components/ImageZoomModal';
-<<<<<<< HEAD
 import SaveOrchidModal from '../../components/SaveOrchidModal';
 import ReportIssueButton from '../../components/ReportIssueButton';
-=======
 import RegisterOrchidModal from '../../components/RegisterOrchidModal';
 import ReportIssueModal from '../../components/ReportIssueModal';
 import { logError } from '../../utils/errorLogger';
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
 import { useScanHistory } from '../../context/ScanHistoryContext';
 import { useAuth } from '../../context/AuthContext';
 import * as orchidService from '../../services/firebase/orchidService';
@@ -75,14 +72,11 @@ export default function ScanScreen() {
   const [targetOrchid, setTargetOrchid] = useState(null);
 
   const cameraRef = useRef(null);
-<<<<<<< HEAD
   // Holds the in-flight/resolved { id, imageUrl } promise from
   // addScanRecord for the current result, so Save can reuse the already-
   // uploaded photo instead of re-uploading it. The Report button awaits
   // the same promise so admins see the exact photo that was reported.
   const scanRecordPromiseRef = useRef(null);
-=======
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
 
   useEffect(() => {
     if (permission && !permission.granted && permission.canAskAgain) {
@@ -358,7 +352,6 @@ export default function ScanScreen() {
 
           <ScanResultCard result={result} />
 
-<<<<<<< HEAD
           {/* Lets the user flag a result they think is wrong. The report
               carries the scan's photo, label and confidence, and shows up
               in the admin Reports tab as a misclassification report. */}
@@ -368,12 +361,10 @@ export default function ScanScreen() {
             getScanRecord={() => scanRecordPromiseRef.current}
             style={styles.reportButton}
           />
-=======
           <TouchableOpacity style={styles.reportLink} onPress={() => setReportVisible(true)}>
             <Ionicons name="flag-outline" size={14} color="#8a8a8a" />
             <Text style={styles.reportLinkText}>Report this result</Text>
           </TouchableOpacity>
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
         </ScrollView>
 
         <RegisterOrchidModal
@@ -651,20 +642,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
   },
   savePillText: { color: '#fff', fontSize: 13, fontWeight: '600', marginLeft: 6 },
-<<<<<<< HEAD
   reportButton: { marginTop: 8 },
-=======
-  savePillDone: { backgroundColor: '#81c784' },
-  reportLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'center',
-    gap: 6,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-  },
-  reportLinkText: { color: '#8a8a8a', fontSize: 12, fontWeight: '600', textDecorationLine: 'underline' },
->>>>>>> 18952d6fc1c2b3d12afb971a5349766e2889591a
 
   // Modal
   modalBackdrop: {
