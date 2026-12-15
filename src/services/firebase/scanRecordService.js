@@ -82,7 +82,7 @@ async function nextScanName(uid) {
 }
 
 // Saves a completed scan result to history. `label` is the raw model label
-// (e.g. "healthy", "bacterial_brown_spot") so screens can look up display
+// (e.g. "healthy", "bacterial_soft_rot") so screens can look up display
 // text/status via DISEASE_INFO the same way ScanResultCard already does.
 // `plantName` duplicates `name` under the field AdminContentScreen reads, so
 // admins see a real title instead of falling back to "Scan result".

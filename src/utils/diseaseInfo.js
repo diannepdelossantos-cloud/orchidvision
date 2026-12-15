@@ -16,16 +16,16 @@ export const SEVERITY_LEVELS = {
 };
 
 export const DISEASE_INFO = {
-  bacterial_brown_spot: {
-    displayName: 'Bacterial Brown Spot',
+  anthracnose: {
+    displayName: 'Anthracnose',
     status: 'Diseased',
     isHealthy: false,
-    tags: ['Leaf discoloration', 'Water-soaked spots'],
+    tags: ['Sunken dark lesions', 'Fungal'],
     severity: 3,
     treatment:
-      'Cut out infected tissue with a sterilised blade, cutting well into healthy tissue. Apply a copper-based bactericide every 7 days.',
+      'Remove and destroy affected leaf tissue with a sterilised blade. Apply a broad-spectrum fungicide every 7-10 days until lesions stop spreading.',
     prevention:
-      'Isolate the plant from healthy stock. Stop overhead watering and water the medium only. Improve air circulation.',
+      'Avoid overhead watering and wetting the foliage. Improve air circulation and remove plant debris that can harbour spores.',
   },
 
   bacterial_soft_rot: {
@@ -40,16 +40,40 @@ export const DISEASE_INFO = {
       'Keep the crown dry and avoid water pooling in new growth. Discard severely affected plants to protect the collection.',
   },
 
-  tip_burn: {
-    displayName: 'Leaf Tip Burn',
+  blackrot: {
+    displayName: 'Black Rot',
+    status: 'Diseased',
+    isHealthy: false,
+    tags: ['Black water-soaked lesions', 'Spreads to roots/crown'],
+    severity: 4,
+    treatment:
+      'Isolate the plant. Cut away all blackened tissue well into healthy growth with a sterilised blade and treat cuts with a fungicide labelled for Pythium/Phytophthora.',
+    prevention:
+      'Improve drainage and avoid waterlogged media. Sterilise tools between plants and avoid overhead watering during cool, wet weather.',
+  },
+
+  leaf_spot: {
+    displayName: 'Leaf Spot',
+    status: 'Diseased',
+    isHealthy: false,
+    tags: ['Discrete necrotic spots', 'Yellow halo'],
+    severity: 2,
+    treatment:
+      'Remove affected leaves and apply a fungicide or bactericide appropriate to the spot pattern observed.',
+    prevention:
+      'Avoid wetting foliage when watering and space plants to improve airflow between leaves.',
+  },
+
+  sunburn: {
+    displayName: 'Sunburn',
     status: 'Stressed',
     isHealthy: false,
-    tags: ['Dry leaf tips', 'Usually abiotic'],
+    tags: ['Bleached/brown patches', 'Usually abiotic'],
     severity: 1,
     treatment:
-      'Flush the medium with clean water to clear fertiliser salts. Reduce fertiliser strength.',
+      'Move the plant out of direct sun immediately. Trim away severely scorched tissue only if it has turned papery or dead.',
     prevention:
-      'Raise humidity and check light exposure. If tips keep browning after flushing, inspect the roots for rot.',
+      'Provide shade cloth or filtered light and avoid sudden moves from low to high light, especially around midday sun.',
   },
 
   healthy: {
